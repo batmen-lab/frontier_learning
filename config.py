@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import List
+from pathlib import Path
 
 
 @dataclass
@@ -9,14 +10,12 @@ class ExperimentConfig:
     # -------------------------
     # Data size
     # -------------------------
-    n: int = 10000          # sample size per replication
+    n: int = 10000          # sample(source) size per replication
+    n_target: int = 10000
     d: int = 2              # dimension of X
     n_rep: int = 10         # number of replications
 
-    # -------------------------
-    # Random seed
-    # -------------------------
-    base_seed: int = 0
+
 
     # -------------------------
     # X distribution
@@ -27,19 +26,25 @@ class ExperimentConfig:
 
     # -------------------------
     # Noise
-    # eps ~ N(0, sigma^2)
+    # eps ~ N(0, noise_std^2)
     # -------------------------
-    sigma: float = 0.1
+    noise_std: float = 0.1
 
     # -------------------------
     # Label shift values
     # y_hat = y + eta
     # -------------------------
-    etas: List[float] = (1.0, 0.5, 0.1)
+    shift_coefficient: float = 1.5
+    eta: float = 0.0
+
+    # -------------------------
+    # save path
+    # -------------------------
+    data_dir : Path = Path("datas")
+    result_path : Path = Path("Results")
+    
 
 
-def get_rep_seeds(cfg: ExperimentConfig):
-    """
-    Generate a list of seeds for each replication.
-    """
-    return [cfg.base_seed + i for i in range(cfg.n_rep)]
+
+
+
