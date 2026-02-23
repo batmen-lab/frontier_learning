@@ -23,6 +23,7 @@ class ExperimentConfig:
     # -------------------------
     x_mean: float = 1.0
     x_std: float = 0.3
+    cov_matrix_coeff: float = 0.5
 
     # -------------------------
     # Noise
@@ -42,9 +43,27 @@ class ExperimentConfig:
     # -------------------------
     data_dir : Path = Path("datas")
     result_path : Path = Path("Results")
+
+
+    frac_train: float = 0.8
+    frac_val: float = 0.1
+    frac_test: float = 0.1
     
 
 
 
 
 
+@dataclass
+class MLPConfig:
+    input_dim: int
+    hidden_dim: int = 64
+    depth: int = 3
+    output_dim: int = 1
+
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    batch_size: int = 256
+    epochs: int = 300
+
+    freeze_m_layers: int = 0   

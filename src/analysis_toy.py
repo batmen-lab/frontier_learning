@@ -5,32 +5,31 @@ import numpy as np
 
 import pandas as pd
 from config import ExperimentConfig
-from data_generation_toy import generate_dataset
+from data_generation_toy import generate_dataset, save_dataset
 from util_models import ols
 
 def fit_source(X, y, debugmode = False):#fit source
-    """
-    y ~ gamma + alpha^T X
-    Return:
-        gamma
-        alpha
-        mse
-    """
+
     n = X.shape[0]
     Z = np.column_stack([np.ones(n), X])
 
     b, y_pred, mse = ols(Z, y)
 
-    gamma = b[0]
-    alpha = b[1:]
+    gamma_source = b[0]
+    theta_source = b[1:]
     r2 = r2_score(y, y_pred)
+
+
+    thetaT_X_source = X @ theta_source  # (n,)
+    thetaT_X_source_mean = float(thetaT_X_source.mean())
+
 
     import os
     from datetime import datetime
 
     if debugmode:
         fig = plt.figure(figsize=(6,6))
-        plt.scatter(y, y_pred, alpha=0.4)
+        plt.scatter(y, y_pred, alpha=0.01)
 
         min_val = min(y.min(), y_pred.min())
         max_val = max(y.max(), y_pred.max())
@@ -42,11 +41,12 @@ def fit_source(X, y, debugmode = False):#fit source
         plt.ylabel("Predicted y")
         plt.title("source OLS")
 
-        alpha_str = ", ".join([f"{a:.4f}" for a in alpha])
+        theta_str = ", ".join([f"{a:.4f}" for a in theta_source])
 
         textstr = (
-            f"Gamma = {gamma:.4f}\n"
-            f"Alpha = [{alpha[0]:.4f}, {alpha[1]:.4f}]\n"
+            f"Gamma_source = {gamma_source:.4f}\n"
+            f"theta_source = [{theta_source[0]:.4f}, {theta_source[1]:.4f}]\n"
+            f"thetaT_X_source_mean = {thetaT_X_source_mean:.4f}\n"
             f"MSE = {mse:.4f}\n"
             f"R² = {r2:.4f}"
         )
@@ -84,35 +84,33 @@ def fit_source(X, y, debugmode = False):#fit source
 
         print(f"Debug scatter saved to: {path}")
 
-    return gamma, alpha, mse
+    return gamma_source, theta_source, mse, thetaT_X_source
 
 
 
-def fit_target(X, y, y_hat, debugmode = False):#fit target
-    """
-    y ~ gamma' + alpha^T X + beta * y_hat
-    Return:
-        gamma2
-        alpha2
-        beta
-        mse
-    """
+def fit_target(X, y, y_hat, debugmode = False):
+
     n = X.shape[0]
     Z = np.column_stack([np.ones(n), X, y_hat])
 
     b, y_pred, mse = ols(Z, y)
 
-    gamma2 = b[0]
-    alpha2 = b[1:-1]
-    beta = b[-1]
+    gamma_target = b[0]
+    theta_target = b[1:-1]
+    beta_target = b[-1]
     r2 = r2_score(y, y_pred)
+
+    thetaT_X_target = X @ theta_target  # (n,)
+    thetaT_X_target_mean = float(thetaT_X_target.mean())
+
+
 
     import os
     from datetime import datetime
 
     if debugmode:
         fig = plt.figure(figsize=(6,6))
-        plt.scatter(y, y_pred, alpha=0.4)
+        plt.scatter(y, y_pred, alpha=0.01)
 
         min_val = min(y.min(), y_pred.min())
         max_val = max(y.max(), y_pred.max())
@@ -124,12 +122,13 @@ def fit_target(X, y, y_hat, debugmode = False):#fit target
         plt.ylabel("Predicted y")
         plt.title("Target OLS")
 
-        alpha_str = ", ".join([f"{a:.4f}" for a in alpha2])
+        theta_str = ", ".join([f"{a:.4f}" for a in theta_target])
 
         textstr = (
-            f"Gamma = {gamma2:.4f}\n"
-            f"Alpha = [{alpha2[0]:.4f}, {alpha2[1]:.4f}]\n"
-            f"Beta = {beta:.4f}\n"
+            f"Gamma_target = {gamma_target:.4f}\n"
+            f"theta_target = [{theta_target[0]:.4f}, {theta_target[1]:.4f}]\n"
+            f"thetaT_X_target_mean = {thetaT_X_target_mean:.4f}\n"
+            f"Beta = {beta_target:.4f}\n"
             f"MSE = {mse:.4f}\n"
             f"R² = {r2:.4f}"
         )
@@ -157,7 +156,7 @@ def fit_target(X, y, y_hat, debugmode = False):#fit target
         filename = (
             f"fit_target_"
             f"n{n}_"
-            f"beta{beta:.4f}_"
+            f"beta_target{beta_target:.4f}_"
             f"{timestamp}.png"
         )
 
@@ -168,7 +167,7 @@ def fit_target(X, y, y_hat, debugmode = False):#fit target
 
         print(f"Debug scatter saved to: {path}")
 
-    return gamma2, alpha2, beta, mse
+    return gamma_target, theta_target, beta_target, mse, thetaT_X_target
 
 
 import os
@@ -231,59 +230,73 @@ if __name__ == "__main__":
 
         X_source = D["X_source"]
         X_target = D["X_target"]
-        y_s = D["y_source"]
-        y_t = D["y_target"]
+        y_source = D["y_source"]
+        y_target = D["y_target"]
+
+        # save_dataset(D, cfg)
 
         # Only open debug mode for first replication
         debugmode = (rep == 0)
 
-        gamma1, a1, mse_s = fit_source(X_source, y_s, debugmode=debugmode)
+        gamma_source, theta_source, mse_s, theta_source_X_source = fit_source(X_source, y_source, debugmode=debugmode)
 
-        y_t_hat = gamma1 + X_target @ a1
-        gamma2, a2, beta, mse_t = fit_target(X_target, y_t, y_t_hat, debugmode=debugmode)
+        y_target_hat = gamma_source + X_target @ theta_source
+
+        gamma_target, theta_target, beta_target, mse_t, theta_target_X_target = fit_target(X_target, y_target, y_target_hat, debugmode=debugmode)
+
+        
 
         row = {
             "rep": rep,
             "seed": seed,
-            "gamma_source": float(gamma1),
-            "gamma_target": float(gamma2),
-            "beta": float(beta),
+            "gamma_source": float(gamma_source),
+            "gamma_target": float(gamma_target),
+            "beta_target": float(beta_target),
             "mse_source": float(mse_s),
             "mse_target": float(mse_t),
         }
 
-        for j in range(len(a1)):
-            row[f"alpha_source_{j}"] = float(a1[j])
+        row["theta_source_X_source_mean"] = float(theta_source_X_source.mean())
+        row["theta_source_X_source_std"]  = float(theta_source_X_source.std(ddof=1))
+        row["theta_target_X_target_mean"] = float(theta_target_X_target.mean())
+        row["theta_target_X_target_std"]  = float(theta_target_X_target.std(ddof=1))
+        row["beta_target_y_target_hat_mean"] = float((beta_target * y_target_hat).mean())
+        row["beta_target_y_target_hat_std"] = float((beta_target * y_target_hat).std(ddof=1))
 
-        for j in range(len(a2)):
-            row[f"alpha_target_{j}"] = float(a2[j])
+  
+        for j in range(len(theta_source)):
+            row[f"theta_source_{j}"] = float(theta_source[j])
 
-        for j in range(len(a1)):
-            row[f"delta_alpha_{j}"] = float(a2[j] - a1[j])
+        for j in range(len(theta_target)):
+            row[f"theta_target_{j}"] = float(theta_target[j])
+
+        for j in range(len(theta_source)):
+            row[f"delta_theta_{j}"] = float(theta_target[j] - theta_source[j])
 
         rows.append(row)
 
         print(
             f"[rep {rep:02d} | seed {seed}] "
-            f"beta={beta:.4f} | mse_s={mse_s:.4f} | mse_t={mse_t:.4f}"
+            f"beta_target={beta_target:.4f} | mse_s={mse_s:.4f} | mse_t={mse_t:.4f} | theta_target_X_target_mean={row['theta_target_X_target_mean']:.4f} | theta_target_X_target_std={row['theta_target_X_target_std']:.4f}"
         )
 
     df = pd.DataFrame(rows)
 
     print("\n")
     print("Summary ===>")
-    for col in ["beta", "mse_source", "mse_target"]:
+    for col in ["beta_target", "mse_source", "mse_target"]:
         print(f"{col:16s}: {df[col].mean():.4f} ± {df[col].std(ddof=1):.4f}")
 
-    print("\nAlpha(source)")
-    source_cols = sorted([c for c in df.columns if c.startswith("alpha_source_")])
+    print("\ntheta(source)")
+    source_cols = sorted([c for c in df.columns if c.startswith("theta_source_")])
     for col in source_cols:
         print(f"{col:16s}: {df[col].mean():.4f} ± {df[col].std(ddof=1):.4f}")
 
-    print("\nAlpha(target)")
-    target_cols = sorted([c for c in df.columns if c.startswith("alpha_target_")])
+    print("\ntheta(target)")
+    target_cols = sorted([c for c in df.columns if c.startswith("theta_target_")])
     for col in target_cols:
         print(f"{col:16s}: {df[col].mean():.4f} ± {df[col].std(ddof=1):.4f}")
+
 
     if save_csv:
         save_results(df, cfg)

@@ -5,12 +5,45 @@ import numpy as np
 from config import ExperimentConfig
 
 
-def generate_X(cfg: ExperimentConfig, rng, n):
-    return rng.normal(
-        loc=cfg.x_mean,
-        scale=cfg.x_std,
-        size=(n, cfg.d)
-    )
+from scipy.linalg import toeplitz
+
+import numpy as np
+from scipy.linalg import toeplitz
+
+def generate_X(cfg, rng, n, debugmode= False):
+    d = cfg.d
+    CovCoeff = cfg.cov_matrix_coeff     
+    sigma = cfg.x_std
+
+    # [1, CovCoeff, CovCoeff^2, ...]
+    first_col = CovCoeff ** np.arange(d)
+
+    # a matrix where each descending diagonal from left to right is constant, defined by first_col
+    Corr = toeplitz(first_col)
+
+    # covariance matrix
+    Sigma = sigma**2 * Corr
+
+    mean = np.full(d, cfg.x_mean)
+
+    X = rng.multivariate_normal(mean=mean, cov=Sigma, size=n)
+
+    if debugmode:
+        print("=" * 60)
+        print("Theoretical Covariance Matrix (Sigma):")
+        print(Sigma)
+        print()
+
+        empirical_cov = np.cov(X, rowvar=False)
+        print("Empirical Covariance Matrix (from samples):")
+        print(empirical_cov)
+        print()
+
+        print("Max abs diff between theoretical and empirical:")
+        print(np.max(np.abs(empirical_cov - Sigma)))
+        print("=" * 60)
+
+    return X
 
 
 def f_source(X: np.ndarray, cfg: ExperimentConfig):
@@ -50,6 +83,29 @@ def generate_y(cfg: ExperimentConfig, X: np.ndarray, rng, f):
   
     return y 
 
+
+def split_dataset(X, y, rng, frac_train, frac_val, frac_test):
+    n = X.shape[0]
+
+    if not np.isclose(frac_train + frac_val + frac_test, 1.0):
+        raise ValueError("add Split fractions must equal 1.")
+
+    idx = np.arange(n)
+    rng.shuffle(idx)
+
+    n_train = int(frac_train * n)
+    n_val   = int(frac_val * n)
+    #n_test  = n - n_train - n_val
+
+    return {
+        "train": {"X": X[idx[:n_train]], 
+                  "y": y[idx[:n_train]]},
+        "val":   {"X": X[idx[n_train:n_train+n_val]], 
+                  "y": y[idx[n_train:n_train+n_val]]},
+
+        "test":  {"X": X[idx[n_train+n_val:]], 
+                  "y": y[idx[n_train+n_val:]]}
+    }
 
 
    
@@ -139,7 +195,7 @@ def generate_dataset(cfg: ExperimentConfig, seed, debugmode: bool = False):
 
     return data
 
-def save_dataset(data: dict, cfg: ExperimentConfig, out_dir="toy_data"):
+def save_dataset(data: dict, cfg: ExperimentConfig, out_dir="datas"):
     """
     Save dataset 
     """
