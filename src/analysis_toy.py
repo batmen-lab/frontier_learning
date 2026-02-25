@@ -5,7 +5,7 @@ import numpy as np
 
 import pandas as pd
 from config import ExperimentConfig
-from data_generation_toy import generate_dataset, save_dataset
+from data_generation_toy import f_source_sqmulsum, generate_dataset, save_dataset
 from util_models import ols
 
 def fit_source(X, y, debugmode = False):#fit source
@@ -233,14 +233,19 @@ if __name__ == "__main__":
         y_source = D["y_source"]
         y_target = D["y_target"]
 
-        # save_dataset(D, cfg)
+        
 
         # Only open debug mode for first replication
         debugmode = (rep == 0)
 
+        if debugmode:
+            save_dataset(D, cfg, seed=seed)
+
+
         gamma_source, theta_source, mse_s, theta_source_X_source = fit_source(X_source, y_source, debugmode=debugmode)
 
         y_target_hat = gamma_source + X_target @ theta_source
+        # y_target_hat = f_source_sqmulsum(X_target, cfg)
 
         gamma_target, theta_target, beta_target, mse_t, theta_target_X_target = fit_target(X_target, y_target, y_target_hat, debugmode=debugmode)
 

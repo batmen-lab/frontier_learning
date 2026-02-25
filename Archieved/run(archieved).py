@@ -3,9 +3,9 @@
 import numpy as np
 import pandas as pd
 
-from config import ExperimentConfig
-from data_generation_toy import generate_dataset
-from util_models import fit_baseline, fit_extended
+from src.config import ExperimentConfig
+from src.data_generation_toy import generate_dataset
+from src.util_models import fit_baseline, fit_extended
 
 
 def run(cfg: ExperimentConfig, save_csv: bool = True, csv_name: str = "results.csv"):
