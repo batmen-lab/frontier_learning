@@ -55,11 +55,11 @@ class ExperimentConfig:
     # save paths
     data_dir: Path = Path("datas")
     result_path: Path = Path("Results")
-    ckpt_dir: Path = Path("checkpoints")
+    source_ckpt_dir: Path = Path("source_checkpoints")
 
-    input_dim: int = 2
+    input_dim: int = 20
     hidden_dim: int = 64
-    depth: int = 3
+    depth: int = 16
     output_dim: int = 1
 
 

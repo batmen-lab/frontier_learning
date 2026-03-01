@@ -1,3 +1,4 @@
+from __future__ import annotations
 # data.py
 import os
 from datetime import datetime
@@ -43,12 +44,8 @@ def generate_X(cfg, rng, n, debugmode= False):
     return X
 
 def f_source_sqsum(X: np.ndarray, cfg: ExperimentConfig):
-
     # square terms
     sq_term = np.sum(X**2, axis=1)
-
-    
-
     return sq_term
 
 def f_source_sqmulsum(X: np.ndarray, cfg: ExperimentConfig):
@@ -160,7 +157,7 @@ def generate_dataset(cfg: ExperimentConfig, seed: int, debugmode: bool = False):
     rng = np.random.default_rng(seed)
 
   
-    X_source = generate_X(cfg, rng, cfg.n)
+    X_source = generate_X(cfg, rng, cfg.n_source)
     X_target = generate_X(cfg, rng, cfg.n_target)
 
     y_source = generate_y(cfg, X_source, rng, f_source_sqmulsum)
@@ -308,58 +305,61 @@ from typing import Dict, Any, Optional
 import numpy as np
 
 
+
+
+from pathlib import Path
+from typing import Optional, Dict, Any
+from datetime import datetime
+import numpy as np
+
+
 def save_dataset(data: dict, cfg, seed: int, out_dir: Optional[str] = None) -> Dict[str, str]:
     """
     Save 4 files (npz):
-      - X_source_...
-      - X_target_...
-      - Y_source_...
-      - Y_target_...
+      - X_src_...
+      - X_tgt_...
+      - Y_src_...
+      - Y_tgt_...
 
-    Improvements:
-      1) Add generate_func_tag right after cov_tag in filenames (and also in Y filenames).
-      2) Read cov_tag and generate_func_tag from cfg by same-name attributes.
-      3) Control mean/std decimal length via cfg:
-           - mean_ndigits (default 4)
-           - std_ndigits  (default 4)
-         (fallback: float_ndigits, then 4)
+    Requirements implemented:
+      1) Do NOT print n_target_total anywhere.
+      2) Y filenames include ALL X-side info + Y-only info (eta, y miu/sig).
+      3) Compact naming: mean->miu, std->sig, source->src, target->tgt, etc.
     """
     out_dir = Path(out_dir) if out_dir is not None else Path(getattr(cfg, "data_dir", "datas"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now().strftime("%Y%m%d")
 
     # -----------------------
-    # formatting helpers
+    # helpers
     # -----------------------
-    def _safe_str(x: Any) -> str:
+    def _safe(x: Any) -> str:
         return str(x).replace("-", "m").replace(".", "p")
 
-    def _ndigits(which: str) -> int:
-        # which in {"mean", "std"}
-        if which == "mean":
+    def _nd(which: str) -> int:
+        if which == "miu":
             return int(getattr(cfg, "mean_ndigits", getattr(cfg, "float_ndigits", 4)))
-        if which == "std":
+        if which == "sig":
             return int(getattr(cfg, "std_ndigits", getattr(cfg, "float_ndigits", 4)))
         return int(getattr(cfg, "float_ndigits", 4))
 
-    def _fmt_float(x: Any, nd: int) -> str:
-        # Convert to float if possible, then round to nd digits, then sanitize for filename.
+    def _fmt(x: Any, nd: int) -> str:
         try:
             xf = float(x)
         except Exception:
-            return _safe_str(x)
-        # Use fixed decimal so length is controlled; then strip trailing zeros/dot to avoid "1.0000"
+            return _safe(x)
         s = f"{xf:.{nd}f}"
         if "." in s:
             s = s.rstrip("0").rstrip(".")
-        return _safe_str(s)
+        return _safe(s)
 
     # -----------------------
-    # sizes / cfg tags
+    # cfg sizes / tags
     # -----------------------
-    n_source_total = int(getattr(cfg, "n_source", getattr(cfg, "n", 0)))
-    n_target_total = int(getattr(cfg, "n_target", 0))
+    # totals (keep for internal sanity, but we won't print n_target_total)
+    # n_src_total = int(getattr(cfg, "n_source", getattr(cfg, "n", 0)))
+    # n_tgt_total = int(getattr(cfg, "n_target", 0))  # not printed
 
     s_tr = int(getattr(cfg, "n_source_train", 0))
     s_va = int(getattr(cfg, "n_source_val", 0))
@@ -372,112 +372,89 @@ def save_dataset(data: dict, cfg, seed: int, out_dir: Optional[str] = None) -> D
     d = int(getattr(cfg, "d", -1))
 
     # X distribution tags
-    x_mean = _fmt_float(getattr(cfg, "x_mean", "na"), _ndigits("mean"))
-    x_std = _fmt_float(getattr(cfg, "x_std", "na"), _ndigits("std"))
-    cov_coeff = _fmt_float(getattr(cfg, "cov_matrix_coeff", "na"), _ndigits("std"))
+    x_miu = _fmt(getattr(cfg, "x_mean", "na"), _nd("miu"))
+    x_sig = _fmt(getattr(cfg, "x_std", "na"), _nd("sig"))
+    rho = _fmt(getattr(cfg, "cov_matrix_coeff", "na"), _nd("sig"))
 
-    # shift / noise tags (keep as before; you can also control precision if you want)
-    noise_std = _fmt_float(getattr(cfg, "noise_std", "na"), _ndigits("std"))
-    eta = _fmt_float(getattr(cfg, "eta", "na"), _ndigits("std"))
+    cov_tag = _safe(getattr(cfg, "cov_tag", "Toeplitz"))
+    gen_tag = _safe(getattr(cfg, "generate_func_tag", "na"))
 
-    # NEW: read both tags from cfg (same-name attributes)
-    cov_tag = _safe_str(getattr(cfg, "cov_tag", "Toeplitz"))
-    generate_func_tag = _safe_str(getattr(cfg, "generate_func_tag", "na"))
+    # Y-only tags
+    eta = _fmt(getattr(cfg, "eta", "na"), _nd("sig"))
+
+    y_src_miu = _fmt(np.mean(data["y_source"]), _nd("miu"))
+    y_src_sig = _fmt(np.std(data["y_source"]), _nd("sig"))
+    # y_tgt_miu = _fmt(np.mean(data["y_target"]), _nd("miu"))
+    # y_tgt_sig = _fmt(np.std(data["y_target"]), _nd("sig"))
 
     # -----------------------
-    # filenames
+    # a compact base tag that represents ALL X-side info
+    # (used in BOTH X and Y filenames)
     # -----------------------
-    # Put generate_func_tag right after cov_tag in ALL filenames (X and Y)
-    x_source_name = (
-        f"X_source_"
-        f"n{n_source_total}_"
-        f"dim{d}_"
-        f"train{s_tr}_val{s_va}_test{s_te}_"
-        f"Mean{x_mean}_"
-        f"Cov{cov_tag}_{generate_func_tag}_"
-        f"std{x_std}_"
-        f"CovCoeff{cov_coeff}_"
-        f"seed{seed}_"
-        f"{timestamp}.npz"
+    # include: d, splits, x miu/sig, cov structure + gen tag, rho, seed
+    base_src = (
+        f"d{d}_"
+        f"tr{s_tr}va{s_va}te{s_te}_"
+        f"xmiu{x_miu}_xsig{x_sig}_"
+        f"cov{cov_tag}_{gen_tag}_"
+        f"rho{rho}_"
+        f"seed{seed}"
+    )
+    base_tgt = (
+        f"d{d}_"
+        f"tr{t_tr}va{t_va}te{t_te}_"
+        f"xmiu{x_miu}_xsig{x_sig}_"
+        f"cov{cov_tag}_{gen_tag}_"
+        f"rho{rho}_"
+        f"seed{seed}"
     )
 
-    x_target_name = (
-        f"X_target_"
-        f"n{n_target_total}_"
-        f"dim{d}_"
-        f"train{t_tr}_val{t_va}_test{t_te}_"
-        f"Mean{x_mean}_"
-        f"Cov{cov_tag}_{generate_func_tag}_"
-        f"std{x_std}_"
-        f"CovCoeff{cov_coeff}_"
-        f"seed{seed}_"
-        f"{timestamp}.npz"
-    )
+    # -----------------------
+    # filenames (compact)
+    # -----------------------
+    # For X: keep total n for src (useful), but feel free to drop if you want even shorter.
+    x_src_name = f"X_src_{base_src}_ts{ts}.npz"
+    x_tgt_name = f"X_tgt_{base_tgt}_ts{ts}.npz"  # no n_target_total in name
 
-    y_source_mean = _fmt_float(np.mean(data["y_source"]), _ndigits("mean"))
-    y_source_std = _fmt_float(np.std(data["y_source"]), _ndigits("std"))
+    # For Y: must include ALL X info + Y-only info (eta + y stats)
+    y_src_name = f"Y_src_{base_src}_eta{eta}_ts{ts}.npz"
+    y_tgt_name = f"Y_tgt_{base_tgt}_eta{eta}_ts{ts}.npz"
 
-    y_source_name = (
-        f"Y_source_"
-        f"n{n_source_total}_"
-        f"train{s_tr}_val{s_va}_test{s_te}_"
-        f"Cov{cov_tag}_{generate_func_tag}_"
-        f"Mean{y_source_mean}_"
-        f"std{y_source_std}_"
-        f"seed{seed}_"
-        f"{timestamp}.npz"
-    )
+    x_src_path = out_dir / x_src_name
+    x_tgt_path = out_dir / x_tgt_name
+    y_src_path = out_dir / y_src_name
+    y_tgt_path = out_dir / y_tgt_name
 
-    y_target_mean = _fmt_float(np.mean(data["y_target"]), _ndigits("mean"))
-    y_target_std = _fmt_float(np.std(data["y_target"]), _ndigits("std"))
-
-    y_target_name = (
-        f"Y_target_"
-        f"n{n_target_total}_"
-        f"eta{eta}_"
-        f"train{t_tr}_val{t_va}_test{t_te}_"
-        f"Cov{cov_tag}_{generate_func_tag}_"
-        f"Mean{y_target_mean}_"
-        f"std{y_target_std}_"
-        f"seed{seed}_"
-        f"{timestamp}.npz"
-    )
-
-    x_source_path = out_dir / x_source_name
-    x_target_path = out_dir / x_target_name
-    y_source_path = out_dir / y_source_name
-    y_target_path = out_dir / y_target_name
-
-    # ---- prepare payloads ----
-    to_save_x_source = {"X_source": data["X_source"]}
-    to_save_x_target = {"X_target": data["X_target"]}
-    to_save_y_source = {"y_source": data["y_source"]}
-    to_save_y_target = {"y_target": data["y_target"]}
+    # ---- payloads ----
+    to_save_x_src = {"X_src": data["X_source"]}
+    to_save_x_tgt = {"X_tgt": data["X_target"]}
+    to_save_y_src = {"y_src": data["y_source"]}
+    to_save_y_tgt = {"y_tgt": data["y_target"]}
 
     if "source_splits" in data:
         ss = data["source_splits"]
         for split in ["train", "val", "test"]:
             if split in ss:
-                to_save_x_source[f"X_source_{split}"] = ss[split]["X"]
-                to_save_y_source[f"y_source_{split}"] = ss[split]["y"]
+                to_save_x_src[f"X_src_{split}"] = ss[split]["X"]
+                to_save_y_src[f"y_src_{split}"] = ss[split]["y"]
 
     if "target_splits" in data:
-        ts = data["target_splits"]
+        tsplits = data["target_splits"]
         for split in ["train", "val", "test"]:
-            if split in ts:
-                to_save_x_target[f"X_target_{split}"] = ts[split]["X"]
-                to_save_y_target[f"y_target_{split}"] = ts[split]["y"]
+            if split in tsplits:
+                to_save_x_tgt[f"X_tgt_{split}"] = tsplits[split]["X"]
+                to_save_y_tgt[f"y_tgt_{split}"] = tsplits[split]["y"]
 
-    np.savez(x_source_path, **to_save_x_source)
-    np.savez(x_target_path, **to_save_x_target)
-    np.savez(y_source_path, **to_save_y_source)
-    np.savez(y_target_path, **to_save_y_target)
+    np.savez(x_src_path, **to_save_x_src)
+    np.savez(x_tgt_path, **to_save_x_tgt)
+    np.savez(y_src_path, **to_save_y_src)
+    np.savez(y_tgt_path, **to_save_y_tgt)
 
     paths = {
-        "X_source": str(x_source_path),
-        "X_target": str(x_target_path),
-        "Y_source": str(y_source_path),
-        "Y_target": str(y_target_path),
+        "X_src": str(x_src_path),
+        "X_tgt": str(x_tgt_path),
+        "Y_src": str(y_src_path),
+        "Y_tgt": str(y_tgt_path),
     }
 
     print("Dataset saved to:")
@@ -494,45 +471,46 @@ def load_dataset(paths: dict) -> dict:
       data["X_source"], data["y_source"], data["X_target"], data["y_target"]
       optionally data["source_splits"], data["target_splits"] if split arrays exist.
     """
-    xs = np.load(paths["X_source"])
-    xt = np.load(paths["X_target"])
-    ys = np.load(paths["Y_source"])
-    yt = np.load(paths["Y_target"])
+    xs = np.load(paths["X_src"])
+    xt = np.load(paths["X_tgt"])
+    ys = np.load(paths["Y_src"])
+    yt = np.load(paths["Y_tgt"])
 
     data = {
-        "X_source": xs["X_source"],
-        "y_source": ys["y_source"],
-        "X_target": xt["X_target"],
-        "y_target": yt["y_target"],
+        "X_source": xs["X_src"],
+        "y_source": ys["y_src"],
+        "X_target": xt["X_tgt"],
+        "y_target": yt["y_tgt"],
     }
 
-    # --- reconstruct source_splits if present ---
+    # source splits
     has_source_splits = (
-        ("X_source_train" in xs) and ("y_source_train" in ys) and
-        ("X_source_val" in xs)   and ("y_source_val" in ys) and
-        ("X_source_test" in xs)  and ("y_source_test" in ys)
+        ("X_src_train" in xs) and ("y_src_train" in ys) and
+        ("X_src_val" in xs)   and ("y_src_val" in ys) and
+        ("X_src_test" in xs)  and ("y_src_test" in ys)
     )
     if has_source_splits:
         data["source_splits"] = {
-            "train": {"X": xs["X_source_train"], "y": ys["y_source_train"]},
-            "val":   {"X": xs["X_source_val"],   "y": ys["y_source_val"]},
-            "test":  {"X": xs["X_source_test"],  "y": ys["y_source_test"]},
+            "train": {"X": xs["X_src_train"], "y": ys["y_src_train"]},
+            "val":   {"X": xs["X_src_val"],   "y": ys["y_src_val"]},
+            "test":  {"X": xs["X_src_test"],  "y": ys["y_src_test"]},
         }
 
-    # --- reconstruct target_splits if present ---
+    # target splits
     has_target_splits = (
-        ("X_target_train" in xt) and ("y_target_train" in yt) and
-        ("X_target_val" in xt)   and ("y_target_val" in yt) and
-        ("X_target_test" in xt)  and ("y_target_test" in yt)
+        ("X_tgt_train" in xt) and ("y_tgt_train" in yt) and
+        ("X_tgt_val" in xt)   and ("y_tgt_val" in yt) and
+        ("X_tgt_test" in xt)  and ("y_tgt_test" in yt)
     )
     if has_target_splits:
         data["target_splits"] = {
-            "train": {"X": xt["X_target_train"], "y": yt["y_target_train"]},
-            "val":   {"X": xt["X_target_val"],   "y": yt["y_target_val"]},
-            "test":  {"X": xt["X_target_test"],  "y": yt["y_target_test"]},
+            "train": {"X": xt["X_tgt_train"], "y": yt["y_tgt_train"]},
+            "val":   {"X": xt["X_tgt_val"],   "y": yt["y_tgt_val"]},
+            "test":  {"X": xt["X_tgt_test"],  "y": yt["y_tgt_test"]},
         }
 
     print("Dataset loaded from:")
     for k, v in paths.items():
         print(f"  - {k}: {v}")
+
     return data

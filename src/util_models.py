@@ -18,7 +18,41 @@ def ols(Z, y):
 
 
 
+def gam(Z, y, n_splines: int = 20, lam: float = 0.6):
+    """
+    Fit a (linear) GAM for regression using pyGAM.
+    Input convention matches your OLS:
+      Z = [1, X]  (first column is intercept)
+    Return:
+      model, y_pred, mse
+    """
+    try:
+        from pygam import LinearGAM, s
+    except ImportError as e:
+        raise ImportError("pyGAM is not installed. Try: pip install pygam") from e
 
+    Z = np.asarray(Z)
+    y = np.asarray(y).ravel()
+
+    # Drop intercept column if Z is [1, X]
+    if Z.ndim != 2:
+        raise ValueError(f"Z must be 2D, got shape {Z.shape}")
+    if np.allclose(Z[:, 0], 1.0):
+        X = Z[:, 1:]
+    else:
+        X = Z
+
+    d = X.shape[1]
+    if d == 0:
+        raise ValueError("No features found after dropping intercept column.")
+
+    terms = sum((s(j, n_splines=n_splines) for j in range(d)))
+    model = LinearGAM(terms, lam=lam).fit(X, y)
+
+    y_pred = model.predict(X)
+    mse = float(np.mean((y - y_pred) ** 2))
+
+    return model, y_pred, mse
 
 
 
@@ -42,47 +76,40 @@ from config import ExperimentConfig
 
 
 class LayeredMLP(nn.Module):
-
-
-    def __init__(self, cfg: ExperimentConfig):
+    def __init__(self, cfg):
         super().__init__()
-        self.cfg = cfg
+
+        self.depth = cfg.depth
+        self.freeze_m_layers = int(getattr(cfg, "freeze_m_layers", 0))
 
         layers = []
         d = cfg.input_dim
-        #for loop to add hidden layers
-        for _ in range(cfg.depth):
-            layers.append(nn.Linear(d, cfg.hidden_dim))
-            layers.append(nn.ReLU())
+
+        self.blocks = nn.ModuleList()
+
+        for i in range(cfg.depth):
+            block = nn.Sequential(
+                nn.Linear(d, cfg.hidden_dim),
+                # nn.LayerNorm(cfg.hidden_dim),
+                nn.ReLU()
+            )
+            self.blocks.append(block)
             d = cfg.hidden_dim
 
-        self.feature = nn.Sequential(*layers)
         self.head = nn.Linear(d, cfg.output_dim)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        z = self.feature(x)
-        return self.head(z)
+        if self.freeze_m_layers > 0:
+            self._freeze_first_m_layers(self.freeze_m_layers)
 
-    @property
-    def num_hidden_blocks(self) -> int:
-        return self.cfg.depth
+    def _freeze_first_m_layers(self, m: int):
+        for i in range(min(m, len(self.blocks))):
+            for param in self.blocks[i].parameters():
+                param.requires_grad = False
 
-
-#freezing and unfreezing functions
-
-def freeze_first_m_layers(model: LayeredMLP, m: int) -> None:
-
-    if m <= 0:
-        return
-
-    depth = model.num_hidden_blocks
-    m = min(m, depth)
-
-    for i in range(m):
-        linear = model.feature[2 * i]#one hidden block has a linear layer and a ReLU layer, so the linear layer is at index 2*i
-        if isinstance(linear, nn.Linear):
-            for p in linear.parameters():
-                p.requires_grad = False
+    def forward(self, x):
+        for block in self.blocks:
+            x = block(x)
+        return self.head(x)
 
 #just in case.
 

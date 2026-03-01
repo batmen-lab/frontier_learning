@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+import random
 import os
 import copy
 from dataclasses import asdict
@@ -46,15 +46,30 @@ def save_source_checkpoint(
     print(f"Saved source checkpoint to: {path}")
     return path
 
+#save target checkpoint 
+
+def save_target_checkpoint(
+    model: torch.nn.Module,
+    info: Dict[str, Any],
+    out_dir: str,
+    tag: str,
+) -> str:
+    _ensure_dir(out_dir)
+    ts = _now_ts()
+    path = os.path.join(out_dir, f"{tag}_{ts}.pt")
+    torch.save({"state_dict": model.state_dict(), "info": info}, path)
+    print(f"Saved target checkpoint to: {path}")
+    return path
+
 
 #train Source model and save chekpoint with best epoch
 
 def train_source_model(
-    X_source: np.ndarray,
-    y_source: np.ndarray,
+    source_splits: Dict[str, Dict[str, np.ndarray]],
     cfg: ExperimentConfig,
     seed: int,
     device: Optional[torch.device] = None,
+    debugmode: bool = False,
 ) -> Tuple[LayeredMLP, Dict[str, Any]]:
 
     if device is None:
@@ -62,24 +77,55 @@ def train_source_model(
 
     # Check that source split sizes are consistent with available data
     need = int(cfg.n_source_train) + int(cfg.n_source_val) + int(cfg.n_source_test)
-    if need > X_source.shape[0]:
+    if need > cfg.n_source:
         raise ValueError(
             f"Source split too large: n_source_train+n_source_val+n_source_test={need} "
-            f"but X_source has n={X_source.shape[0]}."
+            f"but X_source has n={cfg.n_source}."
         )
 
   
     rng = np.random.default_rng(seed)
-    splits = split_dataset(
-        X_source,
-        y_source,
-        rng,
-        n_train=int(cfg.n_source_train),
-        n_val=int(cfg.n_source_val),
-        n_test=int(cfg.n_source_test),
-    )
-    X_tr, y_tr = splits["train"]["X"], splits["train"]["y"]
-    X_va, y_va = splits["val"]["X"], splits["val"]["y"]
+    
+    X_tr, y_tr = source_splits["train"]["X"], source_splits["train"]["y"]
+    X_va, y_va = source_splits["val"]["X"], source_splits["val"]["y"]
+
+
+    # shape / dtype sanity checks
+    X_tr = np.asarray(X_tr)
+    y_tr = np.asarray(y_tr)
+    X_va = np.asarray(X_va)
+    y_va = np.asarray(y_va)
+
+    # X must be 2D: (n, d)
+    if X_tr.ndim != 2:
+        raise ValueError(f"X_tr must be 2D (n,d), got {X_tr.shape}")
+    if X_va.ndim != 2:
+        raise ValueError(f"X_va must be 2D (n,d), got {X_va.shape}")
+
+    # feature dim must match cfg.input_dim
+    if X_tr.shape[1] != int(cfg.input_dim):
+        raise ValueError(f"X_tr feature dim mismatch: {X_tr.shape[1]} vs cfg.input_dim={cfg.input_dim}")
+    if X_va.shape[1] != int(cfg.input_dim):
+        raise ValueError(f"X_va feature dim mismatch: {X_va.shape[1]} vs cfg.input_dim={cfg.input_dim}")
+
+    # y can be (n,) or (n,1); force to (n,1) for regression
+    if y_tr.ndim == 1:
+        y_tr = y_tr.reshape(-1, 1)
+    if y_va.ndim == 1:
+        y_va = y_va.reshape(-1, 1)
+
+    if not (y_tr.ndim == 2 and y_tr.shape[1] == 1):
+        raise ValueError(f"y_tr must be (n,1), got {y_tr.shape}")
+    if not (y_va.ndim == 2 and y_va.shape[1] == 1):
+        raise ValueError(f"y_va must be (n,1), got {y_va.shape}")
+
+    # sample size must match
+    if X_tr.shape[0] != y_tr.shape[0]:
+        raise ValueError(f"train n mismatch: X_tr {X_tr.shape[0]} vs y_tr {y_tr.shape[0]}")
+    if X_va.shape[0] != y_va.shape[0]:
+        raise ValueError(f"val n mismatch: X_va {X_va.shape[0]} vs y_va {y_va.shape[0]}")
+
+    print(f"[shape] X_tr={X_tr.shape} y_tr={y_tr.shape} | X_va={X_va.shape} y_va={y_va.shape}")
 
     train_loader = make_loader(
         X_tr, y_tr,
@@ -135,6 +181,42 @@ def train_source_model(
 
     if restore_best and best_state is not None:
         model.load_state_dict(best_state)
+    
+    # ----------------------------
+    # debug: save loss curves
+    # ----------------------------
+    if debugmode:
+        import matplotlib.pyplot as plt
+
+        debug_dir = "debuggraph"
+        _ensure_dir(debug_dir)
+
+        fig = plt.figure(figsize=(7, 5))
+        plt.plot(train_loss_hist, label="train_loss")
+        plt.plot(val_loss_hist, label="val_loss")
+
+        if best_epoch >= 0:
+            plt.axvline(best_epoch, linestyle="--", linewidth=1,
+                        label=f"best_epoch={best_epoch}")
+
+        plt.xlabel("epoch")
+        plt.ylabel("loss")
+
+        plt.ylim(0,10)
+        plt.title(f"Source training loss curves (seed={seed})")
+        plt.legend()
+
+        ts = _now_ts()
+        out_path = os.path.join(
+            debug_dir,
+            f"loss_curve_source_seed{seed}_{ts}.png"
+        )
+
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=150)
+        plt.close(fig)
+
+        print(f"[debug] saved loss curve to: {out_path}")
 
     info = {
         "stage": "source_train",
@@ -157,6 +239,22 @@ def train_source_model(
     return model, info
 
 
+def set_all_seeds(seed: int, deterministic: bool = True) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+    if deterministic:
+        # 让 PyTorch 尽量确定性（可能会稍慢）
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        try:
+            torch.use_deterministic_algorithms(True)
+        except Exception:
+            pass
+
+
 # ============================================================
 # Main script
 # ============================================================
@@ -174,10 +272,10 @@ def main():
 
         # data distribution
         d=20,
-        x_mean=0.0,
-        x_std=1.0,
-        cov_matrix_coeff=0.0,
-        noise_std=1.0,
+        x_mean=1.0,
+        x_std=0.3,
+        cov_matrix_coeff=0.5,
+        noise_std=0.1,
         shift_coefficient=1.0,
         eta=0.0,
 
@@ -188,8 +286,8 @@ def main():
 
         # model/training hyperparams
         input_dim=20,
-        hidden_dim=64,
-        depth=3,
+        hidden_dim=32,
+        depth=8,
         output_dim=1,
         lr=1e-3,
         weight_decay=0.0,
@@ -203,30 +301,87 @@ def main():
         verbose_every=10,
 
         # paths
-        ckpt_dir="checkpoints",
+        source_ckpt_dir="source_checkpoints",
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     for rep in range(int(cfg.n_rep)):
         seed = rep
-
-        # generate data (must use cfg.n / cfg.n_target inside generate_dataset)
+        set_all_seeds(seed, deterministic=True)
+        # generate data (must use cfg.n_source / cfg.n_target inside generate_dataset)
         data = generate_dataset(cfg, seed=seed, debugmode=False)
-        X_source = data["X_source"]
-        y_source = data["y_source"]
-
-        # train source
         model, info = train_source_model(
-            X_source=X_source,
-            y_source=y_source,
+            source_splits=data["source_splits"],
             cfg=cfg,
             seed=seed,
             device=device,
+            debugmode=True,
         )
 
+        if rep == 0:
+            import matplotlib.pyplot as plt
+            import numpy as np
+
+            X_va = data["source_splits"]["val"]["X"]
+            y_va = data["source_splits"]["val"]["y"]
+
+            model.eval()
+            with torch.no_grad():
+                X_va_tensor = torch.from_numpy(X_va).float().to(device)
+                y_va_tensor = torch.from_numpy(y_va).float().to(device)
+
+                y_va_pred_tensor = model(X_va_tensor)
+
+            # ---- 统一转换为 numpy + 防广播 reshape ----
+            y_true = y_va_tensor.detach().cpu().numpy().reshape(-1)
+            y_pred = y_va_pred_tensor.detach().cpu().numpy().reshape(-1)
+
+            # ---- 正确计算 MSE ----
+            mse = np.mean((y_true - y_pred) ** 2)
+
+            # ---- 作图 ----
+            fig = plt.figure(figsize=(6, 6))
+            plt.scatter(y_true, y_pred, alpha=0.05)
+
+            # y = x reference line
+            lo = min(y_true.min(), y_pred.min())
+            hi = max(y_true.max(), y_pred.max())
+            line = np.linspace(lo, hi, 100)
+            plt.plot(line, line, color="black", linestyle="--", linewidth=1)
+
+            plt.xlabel("True y (val)")
+            plt.ylabel("Predicted y (val)")
+            plt.title(f"Source model predictions vs true (seed={seed})")
+            plt.grid(True)
+
+            # 在图中打印 MSE
+            plt.text(
+                0.05, 0.95,
+                f"MSE={mse:.6f}",
+                transform=plt.gca().transAxes,
+                verticalalignment="top",
+                bbox=dict(boxstyle="round", alpha=0.3),
+            )
+
+            plt.tight_layout()
+
+            ts = _now_ts()
+            out_path = os.path.join(
+                "debuggraph",
+                f"pred_vs_true_source_seed{seed}_{ts}.png"
+            )
+
+            plt.savefig(out_path, dpi=150)
+            plt.close(fig)
+
+            print(f"[debug] saved pred vs true scatter to: {out_path}")
+            print(f"[debug] validation MSE: {mse:.6f}")
+
+            
+
         # save checkpoint
-        ckpt_dir = str(getattr(cfg, "ckpt_dir", "checkpoints"))
+        ckpt_dir = str(getattr(cfg, "source_ckpt_dir", "source_checkpoints"))
         save_source_checkpoint(
             model=model,
             info=info,
