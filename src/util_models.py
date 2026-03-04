@@ -253,3 +253,97 @@ def count_trainable_params(model: nn.Module) -> int:
 
 ###########################################################################
 ###########################################################################
+# Prediction Powered Transfer
+import torch
+import torch.nn as nn
+
+class PPTransferModel(nn.Module):
+    """
+    y_pred = alpha * base(X) + beta * yhat + gamma
+    base: theta-network
+    alpha, beta, gamma: learnable scalars
+    """
+    def __init__(
+        self,
+        base: nn.Module,
+        init_alpha: float = 0.0,
+        init_beta: float = 1.0,
+        init_gamma: float = 0.0,
+    ):
+        super().__init__()
+        self.base = base
+        self.alpha = nn.Parameter(torch.tensor([init_alpha], dtype=torch.float32))
+        self.beta  = nn.Parameter(torch.tensor([init_beta],  dtype=torch.float32))
+        self.gamma = nn.Parameter(torch.tensor([init_gamma], dtype=torch.float32))
+
+    def forward(self, x, yhat):
+        pred_base = self.base(x)  # (n,1)
+        if yhat.ndim == 1:
+            yhat = yhat.view(-1, 1)
+        return self.alpha * pred_base + self.beta * yhat + self.gamma
+
+def make_loader_ppt(
+    X,
+    y,
+    yhat,
+    batch_size: int,
+    shuffle: bool,
+    device: torch.device,
+    dtype: torch.dtype = torch.float32,
+) -> DataLoader:
+    X_t = X if isinstance(X, torch.Tensor) else torch.as_tensor(X)
+    y_t = y if isinstance(y, torch.Tensor) else torch.as_tensor(y)
+    yhat_t = yhat if isinstance(yhat, torch.Tensor) else torch.as_tensor(yhat)
+
+    X_t = X_t.to(device=device, dtype=dtype)
+    y_t = y_t.to(device=device, dtype=dtype)
+    yhat_t = yhat_t.to(device=device, dtype=dtype)
+
+    if y_t.ndim == 1:
+        y_t = y_t.view(-1, 1)
+    if yhat_t.ndim == 1:
+        yhat_t = yhat_t.view(-1, 1)
+
+    if not (y_t.ndim == 2 and y_t.shape[1] == 1):
+        raise ValueError(f"y must be (n,1) or (n,). got {tuple(y_t.shape)}")
+    if not (yhat_t.ndim == 2 and yhat_t.shape[1] == 1):
+        raise ValueError(f"yhat must be (n,1) or (n,). got {tuple(yhat_t.shape)}")
+
+    ds = TensorDataset(X_t, y_t, yhat_t)
+    return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, drop_last=False)
+
+def train_one_epoch_ppt(model, loader, loss_fn, opt) -> float:
+    model.train()
+    total = 0.0
+    n = 0
+    for X, y, yhat in loader:
+        opt.zero_grad(set_to_none=True)
+        pred = model(X, yhat)
+        loss = loss_fn(pred, y)
+        loss.backward()
+        opt.step()
+        bs = X.shape[0]
+        total += float(loss.item()) * bs
+        n += bs
+    return total / max(n, 1)
+
+@torch.no_grad()
+def eval_one_epoch_ppt(model, loader, loss_fn) -> float:
+    model.eval()
+    total = 0.0
+    n = 0
+    for X, y, yhat in loader:
+        pred = model(X, yhat)
+        loss = loss_fn(pred, y)
+        bs = X.shape[0]
+        total += float(loss.item()) * bs
+        n += bs
+    return total / max(n, 1)
+
+
+@torch.no_grad()
+def predict_yhat(source_model: torch.nn.Module, X: np.ndarray, device: torch.device) -> np.ndarray:
+    source_model.eval()
+    X_t = torch.from_numpy(np.asarray(X)).float().to(device)
+    yhat = source_model(X_t).detach().cpu().numpy()
+    return yhat.reshape(-1, 1)
