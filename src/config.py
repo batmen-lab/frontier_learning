@@ -75,3 +75,8 @@ class ExperimentConfig:
     min_delta: float = 0.0
     restore_best: bool = True
     verbose_every: int = 10
+
+    warmup_beta_epochs: int = 50
+
+
+    transfer_noise_ratio: float = 0.05

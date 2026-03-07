@@ -695,7 +695,7 @@ def train_target_ppt(
     # -----------------------
     loss_fn = get_Lossfunction(task="regression")
 
-    warmup_epochs = int(getattr(cfg, "warmup_beta_epochs", 0))
+   
     epochs = int(getattr(cfg, "epochs", 300))
     verbose_every = int(getattr(cfg, "verbose_every", 10))
     min_delta = float(getattr(cfg, "min_delta", 0.0))
@@ -705,12 +705,6 @@ def train_target_ppt(
     lr_base = float(getattr(cfg, "ppt_lr_base", float(cfg.lr)))
     lr_scal = float(getattr(cfg, "ppt_lr_scalars", float(cfg.lr) * 10))  # 标量 lr 可以比 base 大很多，因为它们参数少且敏感
 
-    # (A) warmup 只更新标量
-    opt_scalars = torch.optim.Adam(
-        [model.alpha, model.beta, model.gamma],
-        lr=lr_scal,
-        weight_decay=0.0,
-    )
 
     # (B) joint：base + 标量，用 param groups 不同 lr
     opt_joint = torch.optim.Adam(
@@ -728,6 +722,16 @@ def train_target_ppt(
         ]
     )
 
+
+    # opt_joint = torch.optim.Adam(
+    #     [
+    #         {"params": [p for p in model.base.parameters() if p.requires_grad], "lr": lr_base, "weight_decay": float(cfg.weight_decay)},
+    #         {"params": [model.alpha], "lr": lr_base,     "weight_decay": 0.0},
+    #         {"params": [model.beta],  "lr": lr_scal,  "weight_decay": 0.0},
+    #         {"params": [model.gamma], "lr": lr_base,     "weight_decay": 0.0},
+    #     ]
+    # )
+
     train_loss_hist, val_loss_hist = [], []
     best_val, best_epoch, best_state = float("inf"), -1, None
 
@@ -735,16 +739,8 @@ def train_target_ppt(
     # 6) train loop
     # -----------------------
     for epoch in range(epochs):
-        if epoch < warmup_epochs:
-            # base 完全不动：既不更新参数，也不让 running stats 变（你当前没有 BN，但保留不亏）
-            model.base.eval()
-            _set_requires_grad(model.base, False)
-            opt_use = opt_scalars
-        else:
-            # joint：base + 标量一起更新（但 base lr 更小）
-            model.base.train()
-            _set_requires_grad(model.base, True)
-            opt_use = opt_joint
+        model.base.train()
+        opt_use = opt_joint
 
         tr_loss = float(train_one_epoch_ppt(model, train_loader, loss_fn, opt_use))
         va_loss = float(eval_one_epoch_ppt(model, val_loader, loss_fn))
@@ -800,7 +796,7 @@ def train_target_ppt(
         plt.ylabel("loss")
         plt.title(
             f"target_ppt loss curves\n"
-            f"seed={seed} | warmup={warmup_epochs} | freeze_m={freeze_m_layers} | init_from_source={init_from_source}"
+            f"seed={seed}| freeze_m={freeze_m_layers} | init_from_source={init_from_source}"
         )
         plt.legend()
         plt.tight_layout()
@@ -886,7 +882,7 @@ def train_target_ppt(
         "gamma": float(model.gamma.item()),
         "init_from_source": bool(init_from_source),
         "freeze_m_layers": int(freeze_m_layers),
-        "warmup_epochs": int(warmup_epochs),
+      
         "train_loss_history": train_loss_hist,
         "val_loss_history": val_loss_hist,
         "test_metrics": test_metrics,
@@ -916,7 +912,7 @@ def main():
 
     cfg = ExperimentConfig(
         # replication control
-        warmup_beta_epochs=0,  
+        
         n_rep=3,
 
         # data sizes
