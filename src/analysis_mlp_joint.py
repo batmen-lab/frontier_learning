@@ -32,9 +32,6 @@ from util_models import (
 
 
 
-def _set_requires_grad(module: torch.nn.Module, flag: bool) -> None:
-    for p in module.parameters():
-        p.requires_grad = flag
 
 def _ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
@@ -1144,6 +1141,7 @@ def main():
         # ===== beta_target =====
         beta_target = float(target_ppt_model.beta.item())
         alpha_target = float(target_ppt_model.alpha.item())
+        gamma_target = float(target_ppt_model.gamma.item())
 
         results.append({
             "seed": int(seed),
@@ -1154,6 +1152,7 @@ def main():
             "mse_target": mse_target,
             "mean_alpha_thetaX": mean_alpha_theta,
             "mean_beta_yhat": mean_beta_yhat,
+            "gamma_target": gamma_target,
         })
 
     save_results_csv(results, out_dir="toy_result", tag=f"summary_eta{cfg.eta}_freeze{4}")

@@ -80,3 +80,9 @@ class ExperimentConfig:
 
 
     transfer_noise_ratio: float = 0.05
+
+
+
+    ppt_lr_base: float = 1e-3
+    ppt_lr_scalars: float = 1e-2
+    use_muon: bool = True
