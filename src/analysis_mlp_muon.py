@@ -1,5 +1,5 @@
 from __future__ import annotations
-from pyexpat import model
+# from pyexpat import model
 import random
 import os
 import copy
@@ -25,7 +25,10 @@ from util_models import (
     predict_yhat,
     make_loader_ppt,
     train_one_epoch_ppt,
-    eval_one_epoch_ppt
+    eval_one_epoch_ppt,
+    LoRALinear,
+    inject_lora_into_layeredmlp,
+    inject_lora_into_module,
 )
 
 
@@ -219,8 +222,30 @@ def train_source_model(
     model = LayeredMLP(cfg).to(device)
 
     loss_fn = get_Lossfunction(task="regression")
-    opt = make_optimizer(model, lr=float(cfg.lr), weight_decay=float(cfg.weight_decay))
 
+    #muon
+    use_muon = bool(getattr(cfg, "use_muon", True))
+    #muon
+    lr_muon = float(getattr(cfg, "muon_lr_model", float(cfg.lr)))
+    #muon
+    lr_adamw = float(getattr(cfg, "adamw_lr_model", float(cfg.lr)))
+
+    #muon
+    if use_muon and hasattr(torch.optim, "Muon"):
+        opt_muon, opt_adamw = make_muon_adamw_for_model(
+            model=model,
+            lr_muon=lr_muon,
+            lr_adamw=lr_adamw,
+            weight_decay_muon=float(cfg.weight_decay),
+            weight_decay_adamw=float(cfg.weight_decay),
+        )
+    else:
+        opt_muon = None
+        opt_adamw = make_optimizer(
+            model,
+            lr=float(cfg.lr),
+            weight_decay=float(cfg.weight_decay),
+        )
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
 
@@ -234,7 +259,34 @@ def train_source_model(
     epochs = int(getattr(cfg, "epochs", 300))
 
     for epoch in range(epochs):
-        tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt))
+        #muon
+        if use_muon and hasattr(torch.optim, "Muon"):
+            model.train()
+            running_loss = 0.0
+            n_batches = 0
+
+            for xb, yb in train_loader:
+                if opt_muon is not None:
+                    opt_muon.zero_grad()
+                if opt_adamw is not None:
+                    opt_adamw.zero_grad()
+
+                pred = model(xb)
+                loss = loss_fn(pred, yb)
+                loss.backward()
+
+                if opt_muon is not None:
+                    opt_muon.step()
+                if opt_adamw is not None:
+                    opt_adamw.step()
+
+                running_loss += float(loss.item())
+                n_batches += 1
+
+            tr_loss = running_loss / max(n_batches, 1)
+        else:
+            tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
+
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
 
         train_loss_hist.append(tr_loss)
@@ -249,7 +301,8 @@ def train_source_model(
             print(
                 f"[source][seed={seed}] epoch {epoch:4d}/{epochs} | "
                 f"train={tr_loss:.6f} | val={va_loss:.6f} | "
-                f"best_epoch={best_epoch} best_val={best_val:.6f}"
+                f"best_epoch={best_epoch} best_val={best_val:.6f} | "
+                f"use_muon={use_muon and hasattr(torch.optim, 'Muon')}"
             )
 
     if restore_best and best_state is not None:
@@ -310,9 +363,51 @@ def train_source_model(
             "n_source_test": int(cfg.n_source_test),
         },
         "cfg": asdict(cfg) if hasattr(cfg, "__dict__") else None,
+        "use_muon": bool(use_muon and hasattr(torch.optim, "Muon")),
     }
     return model, info
 
+
+#muon
+def make_muon_adamw_for_model(
+    model: torch.nn.Module,
+    lr_muon: float,
+    lr_adamw: float,
+    weight_decay_muon: float = 0.0,
+    weight_decay_adamw: float = 0.0,
+):
+    muon_named = []
+    adamw_named = []
+
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+
+        if p.ndim == 2 and "weight" in name.lower():
+            muon_named.append((name, p))
+        else:
+            adamw_named.append((name, p))
+
+    opt_muon = None
+    if len(muon_named) > 0:
+        opt_muon = torch.optim.Muon(
+            muon_named,
+            lr=lr_muon,
+            weight_decay=weight_decay_muon,
+            momentum=0.95,
+            nesterov=True,
+            adjust_lr_fn="match_rms_adamw",
+        )
+
+    opt_adamw = None
+    if len(adamw_named) > 0:
+        opt_adamw = torch.optim.AdamW(
+            adamw_named,
+            lr=lr_adamw,
+            weight_decay=weight_decay_adamw,
+        )
+
+    return opt_muon, opt_adamw
 
 
 
@@ -356,7 +451,30 @@ def _train_on_splits(
     )
 
     loss_fn = get_Lossfunction(task="regression")
-    opt = make_optimizer(model, lr=float(cfg.lr), weight_decay=float(cfg.weight_decay))
+
+    #muon
+    use_muon = bool(getattr(cfg, "use_muon", True))
+    #muon
+    lr_muon = float(getattr(cfg, "muon_lr_model", float(cfg.lr)))
+    #muon
+    lr_adamw = float(getattr(cfg, "adamw_lr_model", float(cfg.lr)))
+
+    #muon
+    if use_muon and hasattr(torch.optim, "Muon"):
+        opt_muon, opt_adamw = make_muon_adamw_for_model(
+            model=model,
+            lr_muon=lr_muon,
+            lr_adamw=lr_adamw,
+            weight_decay_muon=float(cfg.weight_decay),
+            weight_decay_adamw=float(cfg.weight_decay),
+        )
+    else:
+        opt_muon = None
+        opt_adamw = make_optimizer(
+            model,
+            lr=float(cfg.lr),
+            weight_decay=float(cfg.weight_decay),
+        )
 
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
@@ -371,8 +489,36 @@ def _train_on_splits(
     epochs = int(getattr(cfg, "epochs", 300))
 
     for epoch in range(epochs):
-        tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt))
+        #muon
+        if use_muon and hasattr(torch.optim, "Muon"):
+            model.train()
+            running_loss = 0.0
+            n_batches = 0
+
+            for xb, yb in train_loader:
+                if opt_muon is not None:
+                    opt_muon.zero_grad()
+                if opt_adamw is not None:
+                    opt_adamw.zero_grad()
+
+                pred = model(xb)
+                loss = loss_fn(pred, yb)
+                loss.backward()
+
+                if opt_muon is not None:
+                    opt_muon.step()
+                if opt_adamw is not None:
+                    opt_adamw.step()
+
+                running_loss += float(loss.item())
+                n_batches += 1
+
+            tr_loss = running_loss / max(n_batches, 1)
+        else:
+            tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
+
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -386,7 +532,8 @@ def _train_on_splits(
             print(
                 f"[{stage}][seed={seed}] epoch {epoch:4d}/{epochs} | "
                 f"train={tr_loss:.6f} | val={va_loss:.6f} | "
-                f"best_epoch={best_epoch} best_val={best_val:.6f}"
+                f"best_epoch={best_epoch} best_val={best_val:.6f} | "
+                f"use_muon={use_muon and hasattr(torch.optim, 'Muon')}"
             )
 
     if restore_best and best_state is not None:
@@ -411,7 +558,7 @@ def _train_on_splits(
             plt.axvline(best_epoch, linestyle="--", linewidth=1,
                         label=f"best_epoch={best_epoch}")
             
-        if stage == "target_direct": plt.ylim(0, 10)
+        if stage == "target_direct": plt.ylim(0, 100)
         if stage.startswith("target_finetune_freeze"): plt.ylim(0, 1)
 
         plt.xlabel("epoch")
@@ -522,6 +669,7 @@ def _train_on_splits(
         },
         "test_metrics": test_metrics,   # 只对 target 计算，否则为 None
         "cfg": asdict(cfg) if hasattr(cfg, "__dict__") else None,
+        "use_muon": bool(use_muon and hasattr(torch.optim, "Muon")),
     }
 
     return model, info
@@ -543,10 +691,13 @@ def train_target_direct(
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = LayeredMLP(cfg).to(device)  # 随机初始化
+    cfg_direct = copy.copy(cfg)
+    cfg_direct.muon_lr_model = float(cfg_direct.lr) * 5  # target 训练时 Muon 学习率可以适当调小
+    cfg_direct.adamw_lr_model = float(cfg_direct.lr) * 5  # target 训练时 AdamW 学习率可以适当调小
     model, info = _train_on_splits(
         model=model,
         splits=target_splits,
-        cfg=cfg,
+        cfg=cfg_direct,
         seed=seed,
         device=device,
         stage="target_direct",
@@ -575,10 +726,11 @@ def train_target_finetune(
     model = LayeredMLP(cfg_ft).to(device)
     model.load_state_dict(source_state_dict, strict=True)  # 用 source 权重初始化
 
-
     if freeze_m_layers > 0:
         for i in range(min(freeze_m_layers, len(model.blocks))):
             model.blocks[i].eval()
+            for p in model.blocks[i].parameters():
+                p.requires_grad = False
 
     model, info = _train_on_splits(
         model=model,
@@ -966,6 +1118,214 @@ def train_target_ppt(
     return model, info
 
 
+def make_muon_adamw_for_lora_model(
+    model: torch.nn.Module,
+    lr_muon: float,
+    lr_adamw: float,
+    weight_decay_muon: float = 0.0,
+    weight_decay_adamw: float = 0.0,
+):
+    muon_named = []
+    adamw_named = []
+
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+
+        if p.ndim == 2:
+            muon_named.append((name, p))
+        else:
+            adamw_named.append((name, p))
+
+    opt_muon = None
+    if len(muon_named) > 0:
+        opt_muon = torch.optim.Muon(
+            muon_named,
+            lr=lr_muon,
+            weight_decay=weight_decay_muon,
+            momentum=0.95,
+            nesterov=True,
+            adjust_lr_fn="match_rms_adamw",
+        )
+
+    opt_adamw = None
+    if len(adamw_named) > 0:
+        opt_adamw = torch.optim.AdamW(
+            adamw_named,
+            lr=lr_adamw,
+            weight_decay=weight_decay_adamw,
+        )
+
+    return opt_muon, opt_adamw
+
+
+def train_target_lora(
+    target_splits: Dict[str, Dict[str, np.ndarray]],
+    cfg: ExperimentConfig,
+    seed: int,
+    source_state_dict: Dict[str, torch.Tensor],
+    freeze_m_layers: int = 4,
+    device: Optional[torch.device] = None,
+    debugmode: bool = False,
+) -> Tuple[LayeredMLP, Dict[str, Any]]:
+
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    cfg_lora = copy.copy(cfg)
+    setattr(cfg_lora, "freeze_m_layers", int(freeze_m_layers))
+
+    model = LayeredMLP(cfg_lora).to(device)
+    model.load_state_dict(source_state_dict, strict=True)
+
+    lora_r = int(getattr(cfg, "lora_r", 4))
+    lora_alpha = float(getattr(cfg, "lora_alpha", 8.0))
+    lora_dropout = float(getattr(cfg, "lora_dropout", 0.0))
+
+    model = inject_lora_into_layeredmlp(
+        model,
+        freeze_m_layers=freeze_m_layers,
+        r=lora_r,
+        lora_alpha=lora_alpha,
+        lora_dropout=lora_dropout,
+    )
+    #muon
+    model = model.to(device)
+
+    X_tr, y_tr = target_splits["train"]["X"], target_splits["train"]["y"]
+    X_va, y_va = target_splits["val"]["X"], target_splits["val"]["y"]
+
+    X_tr = np.asarray(X_tr)
+    y_tr = np.asarray(y_tr)
+    X_va = np.asarray(X_va)
+    y_va = np.asarray(y_va)
+
+    if y_tr.ndim == 1:
+        y_tr = y_tr.reshape(-1, 1)
+    if y_va.ndim == 1:
+        y_va = y_va.reshape(-1, 1)
+
+    train_loader = make_loader(
+        X_tr, y_tr,
+        batch_size=int(cfg.batch_size),
+        shuffle=True,
+        device=device,
+        dtype=torch.float32,
+    )
+    val_loader = make_loader(
+        X_va, y_va,
+        batch_size=int(cfg.batch_size),
+        shuffle=False,
+        device=device,
+        dtype=torch.float32,
+    )
+
+    loss_fn = get_Lossfunction(task="regression")
+
+    use_muon = bool(getattr(cfg, "use_muon", True))
+    lr_muon = float(getattr(cfg, "lora_lr_muon", float(cfg.lr)))
+    lr_adamw = float(getattr(cfg, "lora_lr_adamw", float(cfg.lr)))
+
+    if use_muon and hasattr(torch.optim, "Muon"):
+        opt_muon, opt_adamw = make_muon_adamw_for_lora_model(
+            model=model,
+            lr_muon=lr_muon,
+            lr_adamw=lr_adamw,
+            weight_decay_muon=float(cfg.weight_decay),
+            weight_decay_adamw=float(cfg.weight_decay),
+        )
+    else:
+        opt_muon = None
+        opt_adamw = make_optimizer(model, lr=float(cfg.lr), weight_decay=float(cfg.weight_decay))
+
+    train_loss_hist, val_loss_hist = [], []
+    best_val, best_epoch, best_state = float("inf"), -1, None
+
+    min_delta = float(getattr(cfg, "min_delta", 0.0))
+    restore_best = bool(getattr(cfg, "restore_best", True))
+    verbose_every = int(getattr(cfg, "verbose_every", 10))
+    epochs = int(getattr(cfg, "epochs", 300))
+
+    for epoch in range(epochs):
+        model.train()
+        running_loss = 0.0
+        n_batches = 0
+
+        for xb, yb in train_loader:
+            if opt_muon is not None:
+                opt_muon.zero_grad()
+            if opt_adamw is not None:
+                opt_adamw.zero_grad()
+
+            pred = model(xb)
+            loss = loss_fn(pred, yb)
+            loss.backward()
+
+            if opt_muon is not None:
+                opt_muon.step()
+            if opt_adamw is not None:
+                opt_adamw.step()
+
+            running_loss += float(loss.item())
+            n_batches += 1
+
+        tr_loss = running_loss / max(n_batches, 1)
+        va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        train_loss_hist.append(tr_loss)
+        val_loss_hist.append(va_loss)
+
+        if (best_val - va_loss) > min_delta:
+            best_val = va_loss
+            best_epoch = epoch
+            best_state = copy.deepcopy(model.state_dict())
+
+        if verbose_every > 0 and (epoch % verbose_every == 0 or epoch == epochs - 1):
+            print(
+                f"[target_lora][seed={seed}] epoch {epoch:4d}/{epochs} | "
+                f"train={tr_loss:.6f} | val={va_loss:.6f} | "
+                f"best_epoch={best_epoch} best_val={best_val:.6f} | "
+                f"use_muon={use_muon and hasattr(torch.optim, 'Muon')}"
+            )
+
+    if restore_best and best_state is not None:
+        model.load_state_dict(best_state)
+
+    test_metrics = None
+    if ("test" in target_splits) and (target_splits["test"] is not None):
+        X_te = target_splits["test"]["X"]
+        y_te = target_splits["test"]["y"]
+        if X_te is not None and y_te is not None and len(X_te) > 0:
+            test_metrics = eval_regression_metrics(model, X_te, y_te, device)
+
+    info = {
+        "stage": "target_lora",
+        "seed": int(seed),
+        "best_epoch": int(best_epoch),
+        "best_val_loss": float(best_val),
+        "freeze_m_layers": int(freeze_m_layers),
+        "lora_r": int(lora_r),
+        "lora_alpha": float(lora_alpha),
+        "lora_dropout": float(lora_dropout),
+        "use_muon": bool(use_muon and hasattr(torch.optim, "Muon")),
+        "train_loss_history": train_loss_hist,
+        "val_loss_history": val_loss_hist,
+        "test_metrics": test_metrics,
+        "trainable_params": int(count_trainable_params(model)),
+        "cfg": asdict(cfg) if hasattr(cfg, "__dict__") else None,
+    }
+    return model, info
+
+
+
+
+
+
+
+
+
+
+
 
 def save_results_csv(rows: List[Dict[str, Any]], out_dir: str = "toy_result", tag: str = "ppt") -> str:
     import pandas as pd
@@ -1000,7 +1360,7 @@ def main():
         cov_matrix_coeff=0.5,
         noise_std=0.1,
         shift_coefficient=1.0,
-        eta=0.0,
+        eta=4.0,
 
         # source split sizes
         n_source_train=8000,
@@ -1023,7 +1383,7 @@ def main():
         #muon
         ppt_lr_scalars=1e-2,
         #muon
-        use_muon=True,
+        use_muon=False,
 
         # keep best
         min_delta=0.0,
@@ -1033,6 +1393,9 @@ def main():
         # paths
         source_ckpt_dir="source_checkpoints",
     )
+
+
+    
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -1146,6 +1509,35 @@ def main():
             tag=f"target_finetune_freeze4_seed{seed}",
         )
 
+
+
+        target_lora_model, target_lora_info = train_target_lora(
+            target_splits=data["target_splits"],
+            cfg=cfg,
+            seed=seed,
+            source_state_dict=model.state_dict(),
+            freeze_m_layers=4,
+            device=device,
+            debugmode=True,
+        )
+
+        save_target_checkpoint(
+            model=target_lora_model,
+            info=target_lora_info,
+            out_dir="target_checkpoints",
+            tag=f"target_lora_freeze4_seed{seed}",
+        )
+
+        print("target_lora test:", target_lora_info["test_metrics"])
+
+
+
+
+
+
+
+
+
         # 3) target PPT (Prediction-Powered Transfer)
         target_ppt_model, target_ppt_info = train_target_ppt(
             target_splits=data["target_splits"],
@@ -1166,7 +1558,7 @@ def main():
         )
 
        
-
+        print("target_lora test:", target_lora_info["test_metrics"])
         print("target_direct test:", target_direct_info["test_metrics"])
         print("target_finetune test:", target_ft_info["test_metrics"])
         print("target_ppt test:", target_ppt_info["test_metrics"])
@@ -1227,6 +1619,34 @@ def main():
         alpha_target = float(target_ppt_model.alpha.item())
         gamma_target = float(target_ppt_model.gamma.item())
 
+
+        # ===== extract metrics safely =====
+
+        def get_metric(info, key):
+            if info["test_metrics"] is None:
+                return None
+            return float(info["test_metrics"].get(key, None))
+
+        direct_mse = get_metric(target_direct_info, "mse")
+        direct_rmse = get_metric(target_direct_info, "rmse")
+        direct_mae = get_metric(target_direct_info, "mae")
+        direct_r2 = get_metric(target_direct_info, "r2")
+
+        finetune_mse = get_metric(target_ft_info, "mse")
+        finetune_rmse = get_metric(target_ft_info, "rmse")
+        finetune_mae = get_metric(target_ft_info, "mae")
+        finetune_r2 = get_metric(target_ft_info, "r2")
+
+        lora_mse = get_metric(target_lora_info, "mse")
+        lora_rmse = get_metric(target_lora_info, "rmse")
+        lora_mae = get_metric(target_lora_info, "mae")
+        lora_r2 = get_metric(target_lora_info, "r2")
+
+        ppt_mse = get_metric(target_ppt_info, "mse")
+        ppt_rmse = get_metric(target_ppt_info, "rmse")
+        ppt_mae = get_metric(target_ppt_info, "mae")
+        ppt_r2 = get_metric(target_ppt_info, "r2")
+
         results.append({
             "seed": int(seed),
             "eta": float(cfg.eta),
@@ -1237,8 +1657,37 @@ def main():
             "mean_alpha_thetaX": mean_alpha_theta,
             "mean_beta_yhat": mean_beta_yhat,
             "gamma_target": gamma_target,
+
+
+
+            # ===== target methods =====
+
+            # direct
+            "direct_mse": direct_mse,
+            "direct_rmse": direct_rmse,
+            "direct_mae": direct_mae,
+            "direct_r2": direct_r2,
+
+            # finetune
+            "finetune_mse": finetune_mse,
+            "finetune_rmse": finetune_rmse,
+            "finetune_mae": finetune_mae,
+            "finetune_r2": finetune_r2,
+
+            # lora
+            "lora_mse": lora_mse,
+            "lora_rmse": lora_rmse,
+            "lora_mae": lora_mae,
+            "lora_r2": lora_r2,
+
+            # ppt
+            "ppt_mse": ppt_mse,
+            "ppt_rmse": ppt_rmse,
+            "ppt_mae": ppt_mae,
+            "ppt_r2": ppt_r2,
             #muon
             "use_muon": bool(getattr(cfg, "use_muon", True)),
+            
         })
 
     save_results_csv(results, out_dir="toy_result", tag=f"summary_eta{cfg.eta}_freeze{4}")

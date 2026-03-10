@@ -347,3 +347,132 @@ def predict_yhat(source_model: torch.nn.Module, X: np.ndarray, device: torch.dev
     X_t = torch.from_numpy(np.asarray(X)).float().to(device)
     yhat = source_model(X_t).detach().cpu().numpy()
     return yhat.reshape(-1, 1)
+
+
+
+
+#lora baseline
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class LoRALinear(nn.Module):
+    def __init__(
+        self,
+        base_linear: nn.Linear,
+        r: int = 4,
+        lora_alpha: float = 8.0,
+        lora_dropout: float = 0.0,
+    ):
+        super().__init__()
+        if not isinstance(base_linear, nn.Linear):
+            raise TypeError("LoRALinear only supports nn.Linear")
+
+        self.in_features = base_linear.in_features
+        self.out_features = base_linear.out_features
+        self.r = int(r)
+        self.lora_alpha = float(lora_alpha)
+        self.scaling = self.lora_alpha / max(self.r, 1)
+
+        self.weight = nn.Parameter(base_linear.weight.detach().clone(), requires_grad=False)
+        if base_linear.bias is not None:
+            self.bias = nn.Parameter(base_linear.bias.detach().clone(), requires_grad=False)
+        else:
+            self.bias = None
+
+        self.lora_dropout = nn.Dropout(p=float(lora_dropout))
+
+        if self.r > 0:
+            self.lora_A = nn.Parameter(torch.zeros(self.r, self.in_features))
+            self.lora_B = nn.Parameter(torch.zeros(self.out_features, self.r))
+
+            nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
+            nn.init.zeros_(self.lora_B)
+        else:
+            self.register_parameter("lora_A", None)
+            self.register_parameter("lora_B", None)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = F.linear(x, self.weight, self.bias)
+        if self.r > 0:
+            x_drop = self.lora_dropout(x)
+            delta = F.linear(F.linear(x_drop, self.lora_A), self.lora_B) * self.scaling
+            out = out + delta
+        return out
+    
+
+def inject_lora_into_module(
+    module: torch.nn.Module,
+    r: int = 4,
+    lora_alpha: float = 8.0,
+    lora_dropout: float = 0.0,
+):
+    for name, child in list(module.named_children()):
+        if isinstance(child, torch.nn.Linear):
+            setattr(
+                module,
+                name,
+                LoRALinear(
+                    base_linear=child,
+                    r=r,
+                    lora_alpha=lora_alpha,
+                    lora_dropout=lora_dropout,
+                ),
+            )
+        else:
+            inject_lora_into_module(
+                child,
+                r=r,
+                lora_alpha=lora_alpha,
+                lora_dropout=lora_dropout,
+            )
+
+
+def inject_lora_into_layeredmlp(
+    model: LayeredMLP,
+    freeze_m_layers: int = 0,
+    r: int = 4,
+    lora_alpha: float = 8.0,
+    lora_dropout: float = 0.0,
+):
+    n_blocks = len(model.blocks) if hasattr(model, "blocks") else 0
+
+    for i in range(n_blocks):
+        if i < freeze_m_layers:
+            for p in model.blocks[i].parameters():
+                p.requires_grad = False
+            model.blocks[i].eval()
+        else:
+            inject_lora_into_module(
+                model.blocks[i],
+                r=r,
+                lora_alpha=lora_alpha,
+                lora_dropout=lora_dropout,
+            )
+
+    # 如果你还有 blocks 之外的输出层，也可以选择性注入
+    for name, child in list(model.named_children()):
+        if name == "blocks":
+            continue
+        if isinstance(child, torch.nn.Linear):
+            setattr(
+                model,
+                name,
+                LoRALinear(
+                    base_linear=child,
+                    r=r,
+                    lora_alpha=lora_alpha,
+                    lora_dropout=lora_dropout,
+                ),
+            )
+        else:
+            inject_lora_into_module(
+                child,
+                r=r,
+                lora_alpha=lora_alpha,
+                lora_dropout=lora_dropout,
+            )
+
+    return model
+
