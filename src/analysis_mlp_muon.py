@@ -325,7 +325,7 @@ def train_source_model(
             plt.axvline(best_epoch, linestyle="--", linewidth=1,
                         label=f"best_epoch={best_epoch}")
             
-        plt.ylim(0, 2)  # source loss can be large, set y limit for better visualization
+        plt.yscale("log") # source loss can be large, set y limit for better visualization
 
         plt.xlabel("epoch")
         plt.ylabel("loss")
@@ -558,8 +558,8 @@ def _train_on_splits(
             plt.axvline(best_epoch, linestyle="--", linewidth=1,
                         label=f"best_epoch={best_epoch}")
             
-        if stage == "target_direct": plt.ylim(0, 100)
-        if stage.startswith("target_finetune_freeze"): plt.ylim(0, 1)
+        if stage == "target_direct": plt.yscale("log") #plt.ylim(0, max(train_loss_hist))  # target loss can be large, set y limit for better visualization
+        if stage.startswith("target_finetune_freeze"): plt.yscale("log")  # target loss can be large, set y limit for better visualization
 
         plt.xlabel("epoch")
         plt.ylabel("loss")
@@ -692,8 +692,8 @@ def train_target_direct(
 
     model = LayeredMLP(cfg).to(device)  # 随机初始化
     cfg_direct = copy.copy(cfg)
-    cfg_direct.muon_lr_model = float(cfg_direct.lr) * 5  # target 训练时 Muon 学习率可以适当调小
-    cfg_direct.adamw_lr_model = float(cfg_direct.lr) * 5  # target 训练时 AdamW 学习率可以适当调小
+    # cfg_direct.muon_lr_model = float(cfg_direct.lr) * 5  # target 训练时 Muon 学习率可以适当调小
+    # cfg_direct.adamw_lr_model = float(cfg_direct.lr)  # target 训练时 AdamW 学习率可以适当调小
     model, info = _train_on_splits(
         model=model,
         splits=target_splits,
@@ -1012,12 +1012,14 @@ def train_target_ppt(
             plt.axvline(best_epoch, linestyle="--", linewidth=1, label=f"best_epoch={best_epoch}")
 
         # 你要改 loss 的 ylim，就改这里
-        ppt_loss_ylim = getattr(cfg, "ppt_loss_ylim", None)
-        if ppt_loss_ylim is not None:
-            lo, hi = ppt_loss_ylim
-            plt.ylim(float(lo), 1.5)
+        # ppt_loss_ylim = getattr(cfg, "ppt_loss_ylim", None)
+        # if ppt_loss_ylim is not None:
+        #     lo, hi = ppt_loss_ylim
+        #     plt.ylim(0, float(hi))
 
-        plt.ylim(0, 1.5)  
+        plt.yscale("log")
+
+        # plt.ylim(0, 1.5)  
         plt.xlabel("epoch")
         plt.ylabel("loss")
         plt.title(
@@ -1291,6 +1293,107 @@ def train_target_lora(
     if restore_best and best_state is not None:
         model.load_state_dict(best_state)
 
+
+    # =====================================================
+    # debug: loss curve + scatter plot
+    # =====================================================
+    if debugmode:
+        import matplotlib.pyplot as plt
+
+        debug_dir = "debuggraph"
+        _ensure_dir(debug_dir)
+        ts = _now_ts()
+
+        # -------------------------
+        # 1) loss curve
+        # -------------------------
+        fig = plt.figure(figsize=(7, 5))
+        plt.plot(train_loss_hist, label="train_loss")
+        plt.plot(val_loss_hist, label="val_loss")
+
+        if best_epoch >= 0:
+            plt.axvline(
+                best_epoch,
+                linestyle="--",
+                linewidth=1,
+                label=f"best_epoch={best_epoch}",
+            )
+
+        plt.xlabel("epoch")
+        plt.ylabel("loss")
+
+
+        plt.yscale("log")  # target loss can be large, set y scale to log for better visualization
+        plt.title(
+            f"target_lora loss curves\n"
+            f"seed={seed} | freeze_m={freeze_m_layers} | "
+            f"r={lora_r} | alpha={lora_alpha} | dropout={lora_dropout}"
+        )
+        plt.legend()
+        plt.tight_layout()
+
+        out_path = os.path.join(
+            debug_dir,
+            f"loss_curve_target_lora_seed{seed}_{ts}.png"
+        )
+        plt.savefig(out_path, dpi=150)
+        plt.close(fig)
+
+        print(f"[debug] saved lora loss curve to: {out_path}")
+
+        # -------------------------
+        # 2) scatter plot on val
+        # -------------------------
+        model.eval()
+        with torch.no_grad():
+            X_va_tensor = torch.from_numpy(X_va).float().to(device)
+            y_va_tensor = torch.from_numpy(y_va).float().to(device)
+
+            y_pred_tensor = model(X_va_tensor)
+
+        y_true = y_va_tensor.detach().cpu().numpy().reshape(-1)
+        y_pred = y_pred_tensor.detach().cpu().numpy().reshape(-1)
+
+        mse = float(np.mean((y_true - y_pred) ** 2))
+        denom = float(np.sum((y_true - y_true.mean()) ** 2))
+        r2 = float(1.0 - np.sum((y_true - y_pred) ** 2) / denom) if denom > 0 else float("nan")
+
+        fig = plt.figure(figsize=(6, 6))
+        plt.scatter(y_true, y_pred, alpha=0.05)
+
+        lo = min(y_true.min(), y_pred.min())
+        hi = max(y_true.max(), y_pred.max())
+        line = np.linspace(lo, hi, 100)
+        plt.plot(line, line, "k--", linewidth=1)
+
+        plt.xlabel("True y (val)")
+        plt.ylabel("Predicted y (val)")
+        plt.title(
+            f"target_lora predictions (val)\n"
+            f"seed={seed} | freeze_m={freeze_m_layers} | "
+            f"r={lora_r} | alpha={lora_alpha}"
+        )
+
+        plt.text(
+            0.05, 0.95,
+            f"MSE={mse:.6f}\nR2={r2:.6f}\nBestEpoch={best_epoch}",
+            transform=plt.gca().transAxes,
+            verticalalignment="top",
+            bbox=dict(boxstyle="round", alpha=0.3),
+        )
+
+        plt.grid(True)
+        plt.tight_layout()
+
+        out_path = os.path.join(
+            debug_dir,
+            f"scatter_target_lora_seed{seed}_{ts}.png"
+        )
+        plt.savefig(out_path, dpi=150)
+        plt.close(fig)
+
+        print(f"[debug] saved lora scatter to: {out_path}")
+
     test_metrics = None
     if ("test" in target_splits) and (target_splits["test"] is not None):
         X_te = target_splits["test"]["X"]
@@ -1318,7 +1421,39 @@ def train_target_lora(
 
 
 
+def save_loss_history(
+    info: Dict[str, Any],
+    out_dir: str = "loss_hist",
+    tag: Optional[str] = None,
+) -> str:
+    _ensure_dir(out_dir)
 
+    stage = str(info.get("stage", "unknown_stage"))
+    seed = int(info.get("seed", -1))
+    ts = _now_ts()
+
+    if tag is None:
+        filename = f"{stage}_seed{seed}_{ts}.npz"
+    else:
+        filename = f"{tag}_{ts}.npz"
+
+    path = os.path.join(out_dir, filename)
+
+    train_loss = np.asarray(info.get("train_loss_history", []), dtype=float)
+    val_loss = np.asarray(info.get("val_loss_history", []), dtype=float)
+
+    np.savez(
+        path,
+        stage=stage,
+        seed=seed,
+        best_epoch=int(info.get("best_epoch", -1)),
+        best_val_loss=float(info.get("best_val_loss", np.nan)),
+        train_loss=train_loss,
+        val_loss=val_loss,
+    )
+
+    print(f"[saved] loss history: {path}")
+    return path
 
 
 
@@ -1347,41 +1482,46 @@ def main():
     cfg = ExperimentConfig(
         # replication control
         
-        n_rep=3,
+        n_rep=10,
 
         # data sizes
         n_source=10000,          # source pool size 
         n_target=10000,
 
+        # split sizes (by counts)
+        n_source_train = 8000,
+        n_source_val = 2000,
+        n_source_test = 0,
+
+        n_target_train  = 512,
+        n_target_val  = 2000,
+        n_target_test = 2000,
+
         # data distribution
         d=20,
-        x_mean=1.0,
+        x_mean=0.0,
         x_std=0.3,
         cov_matrix_coeff=0.5,
         noise_std=0.1,
         shift_coefficient=1.0,
-        eta=4.0,
+        eta=8.0,
 
-        # source split sizes
-        n_source_train=8000,
-        n_source_val=2000,
-        n_source_test=0,
-
+     
         # model/training hyperparams
         input_dim=20,
-        hidden_dim=32,
+        hidden_dim=128,
         depth=8,
         output_dim=1,
-        lr=1e-3,
+        lr=3e-3,
         weight_decay=0.0,
-        batch_size=256,
+        batch_size=1024,
         epochs=500,
         freeze_m_layers=0,
 
         #muon
-        ppt_lr_base=1e-3,
+        ppt_lr_base=3e-3,
         #muon
-        ppt_lr_scalars=1e-2,
+        ppt_lr_scalars=3e-2,
         #muon
         use_muon=False,
 
@@ -1474,6 +1614,13 @@ def main():
 
             print(f"[debug] saved pred vs true scatter to: {out_path}")
             print(f"[debug] validation MSE: {mse:.6f}")
+            
+        save_loss_history(
+                info,
+                out_dir="loss_hist",
+                tag=f"source_seed{seed}",
+        )    
+
 
         # 1) target direct
         target_direct_model, target_direct_info = train_target_direct(
@@ -1488,6 +1635,12 @@ def main():
             model=target_direct_model,
             info=target_direct_info,
             out_dir="target_checkpoints",
+            tag=f"target_direct_seed{seed}",
+        )
+
+        save_loss_history(
+            target_direct_info,
+            out_dir="loss_hist",
             tag=f"target_direct_seed{seed}",
         )
 
@@ -1509,6 +1662,15 @@ def main():
             tag=f"target_finetune_freeze4_seed{seed}",
         )
 
+        save_loss_history(
+            target_ft_info,
+            out_dir="loss_hist",
+            tag=f"target_finetune_freeze4_seed{seed}",
+        )
+
+
+        
+
 
 
         target_lora_model, target_lora_info = train_target_lora(
@@ -1528,7 +1690,11 @@ def main():
             tag=f"target_lora_freeze4_seed{seed}",
         )
 
-        print("target_lora test:", target_lora_info["test_metrics"])
+        save_loss_history(
+            target_lora_info,
+            out_dir="loss_hist",
+            tag=f"target_lora_freeze4_seed{seed}",
+        )
 
 
 
@@ -1554,6 +1720,12 @@ def main():
             model=target_ppt_model,
             info=target_ppt_info,
             out_dir="target_checkpoints",
+            tag=f"target_ppt_freeze4_seed{seed}",
+        )
+
+        save_loss_history(
+            target_ppt_info,
+            out_dir="loss_hist",
             tag=f"target_ppt_freeze4_seed{seed}",
         )
 
@@ -1620,6 +1792,15 @@ def main():
         gamma_target = float(target_ppt_model.gamma.item())
 
 
+
+
+        best_epoch_source = int(info["best_epoch"])
+        best_epoch_direct = int(target_direct_info["best_epoch"])
+        best_epoch_finetune = int(target_ft_info["best_epoch"])
+        best_epoch_lora = int(target_lora_info["best_epoch"])
+        best_epoch_ppt = int(target_ppt_info["best_epoch"])
+
+
         # ===== extract metrics safely =====
 
         def get_metric(info, key):
@@ -1657,6 +1838,15 @@ def main():
             "mean_alpha_thetaX": mean_alpha_theta,
             "mean_beta_yhat": mean_beta_yhat,
             "gamma_target": gamma_target,
+
+
+
+            # best epochs
+            "best_epoch_source": best_epoch_source,
+            "best_epoch_direct": best_epoch_direct,
+            "best_epoch_finetune": best_epoch_finetune,
+            "best_epoch_lora": best_epoch_lora,
+            "best_epoch_ppt": best_epoch_ppt,
 
 
 

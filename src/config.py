@@ -85,11 +85,8 @@ class ExperimentConfig:
 
     ppt_lr_base: float = 1e-3
     ppt_lr_scalars: float = 1e-2
-    use_muon: bool = True
+    use_muon: bool = False
 
 
 
-    #muon
-    muon_lr_model: float = 1e-3
-    #muon
-    adamw_lr_model: float = 1e-3
+  
