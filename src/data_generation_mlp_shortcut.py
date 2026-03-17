@@ -63,8 +63,8 @@ def f_source_sqmulsum(X: np.ndarray, cfg: ExperimentConfig):
 def f_target_sqmulsum(X: np.ndarray, cfg: ExperimentConfig):
 
     # only use first half of features for target function
-    d_half = X.shape[1] // 2
-    X = X[:, :d_half]
+    # d_half = X.shape[1] // 2
+    # X = X[:, :d_half]
 
     a = cfg.shift_coefficient
     b = cfg.eta
@@ -163,6 +163,23 @@ def generate_dataset(cfg: ExperimentConfig, seed: int, debugmode: bool = False):
   
     X_source = generate_X(cfg, rng, cfg.n_source)
     X_target = generate_X(cfg, rng, cfg.n_target)
+
+
+    # source 1-20
+    y_source = generate_y(
+        cfg,
+        X_source[:, 0:20],
+        rng,
+        f_source_sqmulsum
+    )
+
+    # target 10-30
+    y_target = generate_y(
+        cfg,
+        X_target[:, 10:30],
+        rng,
+        f_target_sqmulsum
+    )
 
     y_source = generate_y(cfg, X_source, rng, f_source_sqmulsum)
     y_target = generate_y(cfg, X_target, rng, f_target_sqmulsum)

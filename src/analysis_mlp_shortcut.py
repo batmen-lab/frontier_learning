@@ -246,6 +246,23 @@ def train_source_model(
             lr=float(cfg.lr),
             weight_decay=float(cfg.weight_decay),
         )
+
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
 
@@ -288,6 +305,11 @@ def train_source_model(
             tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
 
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -476,6 +498,21 @@ def _train_on_splits(
             weight_decay=float(cfg.weight_decay),
         )
 
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
 
@@ -518,6 +555,11 @@ def _train_on_splits(
             tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
 
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
 
         train_loss_hist.append(tr_loss)
@@ -937,6 +979,21 @@ def train_target_ppt(
             ]
         )
 
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=epochs,
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=epochs,
+        )
+
     train_loss_hist, val_loss_hist = [], []
     best_val, best_epoch, best_state = float("inf"), -1, None
 
@@ -970,6 +1027,11 @@ def train_target_ppt(
 
         tr_loss = running_loss / max(n_batches, 1)
         va_loss = float(eval_one_epoch_ppt(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -1240,6 +1302,9 @@ def train_target_lora(
         opt_muon = None
         opt_adamw = make_optimizer(model, lr=float(cfg.lr), weight_decay=float(cfg.weight_decay))
 
+
+    
+
     train_loss_hist, val_loss_hist = [], []
     best_val, best_epoch, best_state = float("inf"), -1, None
 
@@ -1247,6 +1312,23 @@ def train_target_lora(
     restore_best = bool(getattr(cfg, "restore_best", True))
     verbose_every = int(getattr(cfg, "verbose_every", 10))
     epochs = int(getattr(cfg, "epochs", 300))
+
+
+
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=epochs,
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=epochs,
+        )
 
     for epoch in range(epochs):
         model.train()
@@ -1273,6 +1355,11 @@ def train_target_lora(
 
         tr_loss = running_loss / max(n_batches, 1)
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -1498,8 +1585,8 @@ def main():
         n_target_test = 2000,
 
         # data distribution
-        d=20,
-        x_mean=1.0,
+        d=30,
+        x_mean=0.0,
         x_std=0.3,
         cov_matrix_coeff=0.5,
         noise_std=0.1,
@@ -1508,7 +1595,7 @@ def main():
 
      
         # model/training hyperparams
-        input_dim=20,
+        input_dim=30,
         hidden_dim=128,
         depth=8,
         output_dim=1,
