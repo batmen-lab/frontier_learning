@@ -6,6 +6,10 @@ from pathlib import Path
 @dataclass
 class ExperimentConfig:
 
+
+    mimic_root = "/content/drive/MyDrive/2026_prediction_powered_transfer/Datasets/mimiciv/3.1"
+
+
     #toy n:
     n : int = 10000
     # -------------------------

@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from config import ExperimentConfig
-from data_generation_mlp_shortcut import generate_dataset
+from data_generation_shortcut import generate_dataset
 
 from util_models import (
     LayeredMLP,
@@ -903,9 +903,12 @@ def train_target_ppt(
     if init_from_source:
         base.load_state_dict(source_model.state_dict(), strict=True)
 
-    # optional: keep frozen blocks in eval()
+    
+    # freeze first freeze_m_layers blocks
     if freeze_m_layers > 0:
         for i in range(min(freeze_m_layers, len(base.blocks))):
+            for p in base.blocks[i].parameters():
+                p.requires_grad = False
             base.blocks[i].eval()
 
     # -----------------------
@@ -1586,7 +1589,7 @@ def main():
 
         # data distribution
         d=30,
-        x_mean=0.0,
+        x_mean=1.0,
         x_std=0.3,
         cov_matrix_coeff=0.5,
         noise_std=0.1,
@@ -1599,16 +1602,16 @@ def main():
         hidden_dim=128,
         depth=8,
         output_dim=1,
-        lr=3e-3,
+        lr=5e-3,
         weight_decay=0.0,
         batch_size=1024,
         epochs=500,
         freeze_m_layers=0,
 
         #muon
-        ppt_lr_base=3e-3,
+        ppt_lr_base=5e-3,
         #muon
-        ppt_lr_scalars=3e-2,
+        ppt_lr_scalars=5e-2,
         #muon
         use_muon=False,
 

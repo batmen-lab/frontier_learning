@@ -181,8 +181,7 @@ def generate_dataset(cfg: ExperimentConfig, seed: int, debugmode: bool = False):
         f_target_sqmulsum
     )
 
-    y_source = generate_y(cfg, X_source, rng, f_source_sqmulsum)
-    y_target = generate_y(cfg, X_target, rng, f_target_sqmulsum)
+    
 
     # split target into train/val/test by counts (not fractions)
     need_source = int(cfg.n_source_train) + int(cfg.n_source_val) + int(cfg.n_source_test)

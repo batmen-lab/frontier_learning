@@ -11,7 +11,7 @@ from statsmodels.gam.generalized_additive_model import GLMGam
 from statsmodels.gam.smooth_basis import BSplines
 
 from config import ExperimentConfig
-from data_generation_toy import generate_dataset
+from Archieved.data_generation_shortcut import generate_dataset
 
 
 # ============================================================
@@ -251,12 +251,15 @@ if __name__ == "__main__":
             debugmode=(rep == 0),
         )
 
+        beta_yhat_t = beta_t * y_hat_t
+
         rows.append({
             "rep": rep,
             "beta_target": beta_t,
             "mse_source": mse_s,
             "mse_target": mse_t,
             "thetaX_target_mean": thetaX_t.mean(),
+            "beta_yhat_target_mean": beta_yhat_t.mean(),
         })
 
         print(

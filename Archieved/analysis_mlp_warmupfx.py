@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from config import ExperimentConfig
-from data_generation_toy import generate_dataset
+from data_generation_shortcut import generate_dataset
 
 from util_models import (
     LayeredMLP,
@@ -246,6 +246,23 @@ def train_source_model(
             lr=float(cfg.lr),
             weight_decay=float(cfg.weight_decay),
         )
+
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
 
@@ -288,6 +305,11 @@ def train_source_model(
             tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
 
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -476,6 +498,21 @@ def _train_on_splits(
             weight_decay=float(cfg.weight_decay),
         )
 
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=int(getattr(cfg, "epochs", 300)),
+        )
+
     train_loss_hist: List[float] = []
     val_loss_hist: List[float] = []
 
@@ -518,6 +555,11 @@ def _train_on_splits(
             tr_loss = float(train_one_epoch(model, train_loader, loss_fn, opt_adamw))
 
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
 
         train_loss_hist.append(tr_loss)
@@ -809,7 +851,31 @@ def make_muon_adamw_for_ppt(
     return opt_muon, opt_adamw
 
 
+def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
+    a = np.asarray(a).reshape(-1)
+    b = np.asarray(b).reshape(-1)
 
+    if a.size != b.size:
+        raise ValueError(f"corr size mismatch: {a.size} vs {b.size}")
+
+    a_std = float(np.std(a))
+    b_std = float(np.std(b))
+    if a_std == 0.0 or b_std == 0.0:
+        return 0.0
+
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+def _normalize_two_weights(w1: float, w2: float, eps: float = 1e-12) -> Tuple[float, float]:
+    # 用绝对值更稳，避免负相关导致初始化成负权重
+    w1 = abs(float(w1))
+    w2 = abs(float(w2))
+
+    s = w1 + w2
+    if s < eps:
+        return 0.5, 0.5
+
+    return w1 / s, w2 / s
 
 
 
@@ -861,17 +927,112 @@ def train_target_ppt(
     if init_from_source:
         base.load_state_dict(source_model.state_dict(), strict=True)
 
-    # optional: keep frozen blocks in eval()
-    if freeze_m_layers > 0:
+
+    epochs = int(getattr(cfg, "epochs", 300))
+    verbose_every = int(getattr(cfg, "verbose_every", 10))
+    min_delta = float(getattr(cfg, "min_delta", 0.0))
+    restore_best = bool(getattr(cfg, "restore_best", True))
+
+    lr_base = float(getattr(cfg, "ppt_lr_base", float(cfg.lr)))
+    lr_scal = float(getattr(cfg, "ppt_lr_scalars", float(cfg.lr) * 10))
+    warmup_epochs = int(getattr(cfg, "ppt_warmup_epochs", 30))
+    warmup_lr = float(getattr(cfg, "ppt_warmup_lr", lr_base))
+
+    
+    if freeze_m_layers > 0: 
         for i in range(min(freeze_m_layers, len(base.blocks))):
             base.blocks[i].eval()
+            for p in base.blocks[i].parameters():
+                p.requires_grad = False
+
+
+    # -----------------------
+    # 2.5) warm-up finetune base f(x)
+    # -----------------------
+    if y_tr.ndim == 1:
+        y_tr = y_tr.reshape(-1, 1)
+    if y_va.ndim == 1:
+        y_va = y_va.reshape(-1, 1)
+
+    warmup_train_loader = make_loader(
+        X_tr, y_tr,
+        batch_size=int(cfg.batch_size),
+        shuffle=True,
+        device=device,
+        dtype=torch.float32,
+    )
+    warmup_val_loader = make_loader(
+        X_va, y_va,
+        batch_size=int(cfg.batch_size),
+        shuffle=False,
+        device=device,
+        dtype=torch.float32,
+    )
+
+    warmup_loss_fn = get_Lossfunction(task="regression")
+    warmup_opt = torch.optim.AdamW(
+        [p for p in base.parameters() if p.requires_grad],
+        lr=warmup_lr,
+        weight_decay=float(cfg.weight_decay),
+    )
+
+    warmup_best_val = float("inf")
+    warmup_best_state = None
+    warmup_best_epoch = -1
+
+    for ep in range(warmup_epochs):
+        tr_loss_warm = float(train_one_epoch(base, warmup_train_loader, warmup_loss_fn, warmup_opt))
+        va_loss_warm = float(eval_one_epoch(base, warmup_val_loader, warmup_loss_fn))
+
+        if va_loss_warm < warmup_best_val:
+            warmup_best_val = va_loss_warm
+            warmup_best_epoch = ep
+            warmup_best_state = copy.deepcopy(base.state_dict())
+
+        if verbose_every > 0 and (ep % verbose_every == 0 or ep == warmup_epochs - 1):
+            print(
+                f"[target_ppt_warmup][seed={seed}] epoch {ep:4d}/{warmup_epochs} | "
+                f"train={tr_loss_warm:.6f} | val={va_loss_warm:.6f} | "
+                f"best_epoch={warmup_best_epoch} best_val={warmup_best_val:.6f}"
+            )
+
+    if warmup_best_state is not None:
+        base.load_state_dict(warmup_best_state)
+
+    # -----------------------
+    # 2.6) initialize alpha/beta from correlation on target train
+    # -----------------------
+    base.eval()
+    with torch.no_grad():
+        X_tr_t = torch.from_numpy(X_tr).float().to(device)
+        fx_tr = base(X_tr_t).detach().cpu().numpy().reshape(-1)
+
+    y_tr_np = y_tr.reshape(-1)
+    yhat_tr_np = yhat_tr.reshape(-1)
+
+    corr_fx_y = _safe_corr(fx_tr, y_tr_np)
+    corr_yhat_y = _safe_corr(yhat_tr_np, y_tr_np)
+
+    init_alpha, init_beta = _normalize_two_weights(corr_fx_y, corr_yhat_y)
+    init_gamma = float(getattr(cfg, "ppt_init_gamma", 0.0))
+
+    print(
+        f"[target_ppt_init][seed={seed}] "
+        f"corr(fx,y)={corr_fx_y:.6f} | corr(yhat,y)={corr_yhat_y:.6f} | "
+        f"init_alpha={init_alpha:.6f} | init_beta={init_beta:.6f}"
+    )
+
+
+
+
+
 
     # -----------------------
     # 3) PPT model (alpha,beta,gamma)
     # -----------------------
-    init_alpha = float(getattr(cfg, "ppt_init_alpha", 0.0))
-    init_beta  = float(getattr(cfg, "ppt_init_beta", 1.0))
-    init_gamma = float(getattr(cfg, "ppt_init_gamma", 0.0))
+    # init_alpha = float(getattr(cfg, "ppt_init_alpha", 0.0))
+    # init_beta  = float(getattr(cfg, "ppt_init_beta", 1.0))
+    # init_gamma = float(getattr(cfg, "ppt_init_gamma", 0.0))
 
     model = PPTransferModel(
         base=base,
@@ -901,13 +1062,7 @@ def train_target_ppt(
     # -----------------------
     loss_fn = get_Lossfunction(task="regression")
 
-    epochs = int(getattr(cfg, "epochs", 300))
-    verbose_every = int(getattr(cfg, "verbose_every", 10))
-    min_delta = float(getattr(cfg, "min_delta", 0.0))
-    restore_best = bool(getattr(cfg, "restore_best", True))
-
-    lr_base = float(getattr(cfg, "ppt_lr_base", float(cfg.lr)))
-    lr_scal = float(getattr(cfg, "ppt_lr_scalars", float(cfg.lr) * 10))
+    
 
     #muon
     use_muon = bool(getattr(cfg, "use_muon", True))
@@ -937,6 +1092,21 @@ def train_target_ppt(
             ]
         )
 
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=epochs,
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=epochs,
+        )
+
     train_loss_hist, val_loss_hist = [], []
     best_val, best_epoch, best_state = float("inf"), -1, None
 
@@ -945,6 +1115,10 @@ def train_target_ppt(
     # -----------------------
     for epoch in range(epochs):
         model.train()
+
+        if freeze_m_layers > 0:
+            for i in range(min(freeze_m_layers, len(model.base.blocks))):
+                model.base.blocks[i].eval()
 
         running_loss = 0.0
         n_batches = 0
@@ -970,6 +1144,11 @@ def train_target_ppt(
 
         tr_loss = running_loss / max(n_batches, 1)
         va_loss = float(eval_one_epoch_ppt(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -1240,6 +1419,9 @@ def train_target_lora(
         opt_muon = None
         opt_adamw = make_optimizer(model, lr=float(cfg.lr), weight_decay=float(cfg.weight_decay))
 
+
+    
+
     train_loss_hist, val_loss_hist = [], []
     best_val, best_epoch, best_state = float("inf"), -1, None
 
@@ -1247,6 +1429,23 @@ def train_target_lora(
     restore_best = bool(getattr(cfg, "restore_best", True))
     verbose_every = int(getattr(cfg, "verbose_every", 10))
     epochs = int(getattr(cfg, "epochs", 300))
+
+
+
+    scheduler_muon = None
+    scheduler_adamw = None
+
+    if opt_muon is not None:
+        scheduler_muon = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_muon,
+            T_max=epochs,
+        )
+
+    if opt_adamw is not None:
+        scheduler_adamw = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_adamw,
+            T_max=epochs,
+        )
 
     for epoch in range(epochs):
         model.train()
@@ -1273,6 +1472,11 @@ def train_target_lora(
 
         tr_loss = running_loss / max(n_batches, 1)
         va_loss = float(eval_one_epoch(model, val_loader, loss_fn))
+
+        if scheduler_muon is not None:
+            scheduler_muon.step()
+        if scheduler_adamw is not None:
+            scheduler_adamw.step()
 
         train_loss_hist.append(tr_loss)
         val_loss_hist.append(va_loss)
@@ -1498,30 +1702,30 @@ def main():
         n_target_test = 2000,
 
         # data distribution
-        d=20,
-        x_mean=0.0,
+        d=30,
+        x_mean=1.0,
         x_std=0.3,
         cov_matrix_coeff=0.5,
         noise_std=0.1,
         shift_coefficient=1.0,
-        eta=8.0,
+        eta=0.0,
 
      
         # model/training hyperparams
-        input_dim=20,
+        input_dim=30,
         hidden_dim=128,
         depth=8,
         output_dim=1,
-        lr=3e-3,
+        lr=5e-3,
         weight_decay=0.0,
         batch_size=1024,
         epochs=500,
         freeze_m_layers=0,
 
         #muon
-        ppt_lr_base=3e-3,
+        ppt_lr_base=5e-3,
         #muon
-        ppt_lr_scalars=3e-2,
+        ppt_lr_scalars=5e-2,
         #muon
         use_muon=False,
 
