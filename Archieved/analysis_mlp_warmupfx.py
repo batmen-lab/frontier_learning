@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from config import ExperimentConfig
-from data_generation_shortcut import generate_dataset
+from Archieved.data_generation_shortcut import generate_dataset
 
 from util_models import (
     LayeredMLP,
