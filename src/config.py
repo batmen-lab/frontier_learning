@@ -93,4 +93,60 @@ class ExperimentConfig:
 
 
 
-  
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass
+class RealDataConfighmp2toibd200:
+    data_root: Path = Path("Datasets")
+
+    source_name: str = "hmp2"
+    target_name: str = "ibd200"
+
+    # split sizes by counts
+    n_source_train: int = 0
+    n_source_val: int = 0
+    n_source_test: int = 0
+
+    n_target_train: int = 0
+    n_target_val: int = 0
+    n_target_test: int = 0
+
+    # reproducibility
+    seed: int = 0
+    n_rep: int = 1
+
+    # model/training hyperparams
+    input_dim: int = 0
+    hidden_dim: int = 128
+    depth: int = 8
+    output_dim: int = 1
+
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    batch_size: int = 64
+    epochs: int = 200
+    freeze_m_layers: int = 0
+
+    # ppt
+    ppt_init_alpha: float = 0.0
+    ppt_init_beta: float = 1.0
+    ppt_init_gamma: float = 0.0
+    ppt_lr_base: float = 1e-3
+    ppt_lr_scalars: float = 1e-2
+
+    # lora
+    lora_r: int = 4
+    lora_alpha: float = 8.0
+    lora_dropout: float = 0.0
+
+    # training control
+    min_delta: float = 0.0
+    restore_best: bool = True
+    verbose_every: int = 10
+
+    # paths
+    source_ckpt_dir: str = "source_checkpoints_real"
+    target_ckpt_dir: str = "target_checkpoints_real"
+    loss_hist_dir: str = "loss_hist_real"
+    result_dir: str = "real_result"

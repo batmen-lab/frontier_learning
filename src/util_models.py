@@ -157,17 +157,59 @@ def make_loader(
     return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, drop_last=False)
 
 
-def get_Lossfunction(task: Task) -> nn.Module:
-    
-    #Regression: MSELoss
-    #TODO: add classification loss functions in the future
-    #Classification: BCEWithLogitsLoss (expects y in {0,1}, shape (n,1))
+Task = Literal["regression", "classification"]
 
+
+def get_Lossfunction(
+    task: Task,
+    pos_weight: Optional[torch.Tensor] = None,
+) -> nn.Module:
+    """
+    regression:
+        MSELoss
+
+    classification:
+        BCEWithLogitsLoss
+        expects model output = raw logits, y in {0,1}, shape (n,1)
+
+    pos_weight:
+        optional tensor for positive class weighting in binary classification
+    """
     if task == "regression":
         return nn.MSELoss()
-    # if task == "classification":
-    #     return None
+
+    if task == "classification":
+        return nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+
     raise ValueError(f"Unknown task: {task}")
+
+
+def make_pos_weight_binary(
+    y,
+    device: Optional[torch.device] = None,
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """
+    Compute pos_weight = n_neg / n_pos for BCEWithLogitsLoss.
+    y can be numpy array or torch tensor, shape (n,) or (n,1).
+    """
+    if isinstance(y, torch.Tensor):
+        y_np = y.detach().cpu().numpy().reshape(-1)
+    else:
+        y_np = np.asarray(y).reshape(-1)
+
+    n_pos = float((y_np == 1).sum())
+    n_neg = float((y_np == 0).sum())
+
+    if n_pos <= 0:
+        w = 1.0
+    else:
+        w = n_neg / n_pos
+
+    out = torch.tensor([w], dtype=dtype)
+    if device is not None:
+        out = out.to(device)
+    return out
 
 
 def make_optimizer(#only use optimizer for unfrozen parameters
