@@ -9,6 +9,7 @@ from typing import Dict, Any, Tuple, Optional, List
 
 import numpy as np
 import torch
+import matplotlib.pyplot as plt
 
 from config import RealDataConfighmp2toibd200
 from real_data import generate_dataset
@@ -134,6 +135,75 @@ def set_all_seeds(seed: int, deterministic: bool = True) -> None:
             torch.use_deterministic_algorithms(True)
         except Exception:
             pass
+
+
+def save_loss_curve_plot(
+    info: Dict[str, Any],
+    out_dir: str = "debuggraph",
+    tag: Optional[str] = None,
+) -> str:
+    _ensure_dir(out_dir)
+
+    stage = str(info.get("stage", "unknown_stage"))
+    seed = int(info.get("seed", -1))
+    ts = _now_ts()
+
+    if tag is None:
+        filename = f"{stage}_seed{seed}_{ts}.png"
+    else:
+        filename = f"{tag}_{ts}.png"
+
+    path = os.path.join(out_dir, filename)
+
+    train_loss = np.asarray(info.get("train_loss_history", []), dtype=float)
+    val_loss = np.asarray(info.get("val_loss_history", []), dtype=float)
+
+    eps = 1e-12
+    train_loss = np.maximum(train_loss, eps)
+    val_loss = np.maximum(val_loss, eps)
+
+    plt.figure(figsize=(8, 6))
+    if len(train_loss) > 0:
+        plt.plot(train_loss, label="train_loss")
+    if len(val_loss) > 0:
+        plt.plot(val_loss, label="val_loss")
+
+    plt.yscale("log")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.title(f"{stage} loss curve (seed={seed})")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(path, dpi=200)
+    plt.close()
+
+    print(f"[saved] loss curve: {path}")
+    return path
+
+
+def print_data_distribution_once(data: Dict[str, Any]) -> None:
+    def _summarize_binary_y(name: str, y: np.ndarray) -> None:
+        y = np.asarray(y).reshape(-1)
+        vals, cnts = np.unique(y, return_counts=True)
+        total = len(y)
+        parts = []
+        for v, c in zip(vals, cnts):
+            parts.append(f"class={int(v)}: {int(c)} ({c / total:.4f})")
+        print(f"[data dist] {name}: n={total} | " + " | ".join(parts))
+
+    print("\n================ DATA DISTRIBUTION (PRINT ONCE) ================")
+    _summarize_binary_y("source_full", data["y_source"])
+    _summarize_binary_y("target_full", data["y_target"])
+
+    for domain_name, splits_key in [("source", "source_splits"), ("target", "target_splits")]:
+        splits = data[splits_key]
+        for split_name in ["train", "val", "test"]:
+            if split_name in splits and splits[split_name] is not None:
+                X = splits[split_name]["X"]
+                y = splits[split_name]["y"]
+                print(f"[data dist] {domain_name}_{split_name}: X_shape={np.asarray(X).shape}, y_shape={np.asarray(y).shape}")
+                _summarize_binary_y(f"{domain_name}_{split_name}", y)
+    print("===============================================================\n")
 
 
 # ============================================================
@@ -683,7 +753,7 @@ def train_target_ppt(
             base.blocks[i].eval()
 
     init_alpha = float(getattr(cfg, "ppt_init_alpha", 0.0))
-    init_beta  = float(getattr(cfg, "ppt_init_beta", 1.0))
+    init_beta = float(getattr(cfg, "ppt_init_beta", 1.0))
     init_gamma = float(getattr(cfg, "ppt_init_gamma", 0.0))
 
     model = PPTransferModel(
@@ -811,8 +881,8 @@ def main():
         depth=8,
         output_dim=1,
 
-        lr=1e-3,
-        weight_decay=1e-4,
+        lr=5e-5,
+        weight_decay=1e-5,
         batch_size=64,
         epochs=200,
         freeze_m_layers=0,
@@ -820,8 +890,8 @@ def main():
         ppt_init_alpha=0.0,
         ppt_init_beta=1.0,
         ppt_init_gamma=0.0,
-        ppt_lr_base=1e-3,
-        ppt_lr_scalars=1e-2,
+        ppt_lr_base=5e-5,
+        ppt_lr_scalars=5e-4,
 
         lora_r=4,
         lora_alpha=8.0,
@@ -847,6 +917,9 @@ def main():
 
         data = generate_dataset(cfg, seed=seed, debugmode=False, base_dir=str(cfg.data_root))
 
+        if rep == 0:
+            print_data_distribution_once(data)
+
         cfg.input_dim = int(data["X_source"].shape[1])
         print(f"\n[rep={rep}] input_dim={cfg.input_dim}")
 
@@ -870,6 +943,11 @@ def main():
             out_dir=str(cfg.loss_hist_dir),
             tag=f"source_seed{seed}",
         )
+        save_loss_curve_plot(
+            source_info,
+            out_dir="debuggraph",
+            tag=f"source_seed{seed}",
+        )
 
         # 2) direct
         target_direct_model, target_direct_info = train_target_direct(
@@ -889,6 +967,11 @@ def main():
         save_loss_history(
             target_direct_info,
             out_dir=str(cfg.loss_hist_dir),
+            tag=f"target_direct_seed{seed}",
+        )
+        save_loss_curve_plot(
+            target_direct_info,
+            out_dir="debuggraph",
             tag=f"target_direct_seed{seed}",
         )
 
@@ -914,6 +997,11 @@ def main():
             out_dir=str(cfg.loss_hist_dir),
             tag=f"target_finetune_freeze4_seed{seed}",
         )
+        save_loss_curve_plot(
+            target_ft_info,
+            out_dir="debuggraph",
+            tag=f"target_finetune_freeze4_seed{seed}",
+        )
 
         # 4) lora
         target_lora_model, target_lora_info = train_target_lora(
@@ -935,6 +1023,11 @@ def main():
         save_loss_history(
             target_lora_info,
             out_dir=str(cfg.loss_hist_dir),
+            tag=f"target_lora_freeze4_seed{seed}",
+        )
+        save_loss_curve_plot(
+            target_lora_info,
+            out_dir="debuggraph",
             tag=f"target_lora_freeze4_seed{seed}",
         )
 
@@ -959,6 +1052,11 @@ def main():
         save_loss_history(
             target_ppt_info,
             out_dir=str(cfg.loss_hist_dir),
+            tag=f"target_ppt_freeze4_seed{seed}",
+        )
+        save_loss_curve_plot(
+            target_ppt_info,
+            out_dir="debuggraph",
             tag=f"target_ppt_freeze4_seed{seed}",
         )
 
