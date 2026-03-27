@@ -12,7 +12,7 @@ import torch
 import matplotlib.pyplot as plt
 
 from config import RealDataConfighmp2toibd200
-from real_data import generate_dataset
+from real_data_hmp2toibd200 import generate_dataset
 
 from util_models import (
     LayeredMLP,
@@ -226,8 +226,10 @@ def eval_classification_metrics(
     model.eval()
     X_t = torch.from_numpy(X).float().to(device)
     logits = model(X_t).detach().cpu().numpy().reshape(-1)
-    probs = 1.0 / (1.0 + np.exp(-logits))
-    preds = (probs >= threshold).astype(np.float32)
+    # probs = 1.0 / (1.0 + np.exp(-logits))
+    # preds = (probs >= threshold).astype(np.float32)
+    probs = logits   # for auc / auprc
+    preds = (logits >= 0).astype(np.float32)
 
     out = {
         "acc": float(accuracy_score(y, preds)),
@@ -266,8 +268,10 @@ def eval_classification_metrics_ppt(
 
     model.eval()
     logits = model(X_t, yhat_t).detach().cpu().numpy().reshape(-1)
-    probs = 1.0 / (1.0 + np.exp(-logits))
-    preds = (probs >= threshold).astype(np.float32)
+    # probs = 1.0 / (1.0 + np.exp(-logits))
+    # preds = (probs >= threshold).astype(np.float32)
+    probs = logits   # for auc / auprc
+    preds = (logits >= 0).astype(np.float32)
 
     out = {
         "acc": float(accuracy_score(y, preds)),
