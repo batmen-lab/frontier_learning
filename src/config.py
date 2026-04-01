@@ -150,3 +150,6 @@ class RealDataConfighmp2toibd200:
     target_ckpt_dir: str = "target_checkpoints_real"
     loss_hist_dir: str = "loss_hist_real"
     result_dir: str = "real_result"
+
+    ppt_init_method="logistic"
+    ppt_init_use_abs=True

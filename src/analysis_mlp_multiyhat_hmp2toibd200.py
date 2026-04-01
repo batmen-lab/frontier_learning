@@ -271,6 +271,7 @@ def train_target_ppt_multiyhat(
         device=device,
     )
 
+
     has_test = (
         ("test" in target_splits)
         and (target_splits["test"] is not None)
@@ -289,6 +290,35 @@ def train_target_ppt_multiyhat(
         )
     else:
         X_te = y_te = yhat_te = None
+
+    # ============================================================
+    # 1) single yhat metrics
+    # ============================================================
+
+    yhat_names = ["mlp", "rf", "svc"]
+
+    single_yhat_metrics_val = {}
+    for i, name in enumerate(yhat_names):
+        m = eval_single_yhat_metrics(yhat_va[:, i], y_va.reshape(-1))
+        single_yhat_metrics_val[name] = m
+
+    # ============================================================
+    # 2) ensemble baseline
+    # ============================================================
+
+    ensemble_clf = fit_linear_ensemble(yhat_tr, y_tr.reshape(-1))
+    ensemble_val_metrics = eval_linear_ensemble(
+        ensemble_clf, yhat_va, y_va.reshape(-1)
+    )
+
+    if has_test:
+        ensemble_test_metrics = eval_linear_ensemble(
+            ensemble_clf, yhat_te, y_te.reshape(-1)
+        )
+    else:
+        ensemble_test_metrics = None
+
+    
 
     cfg_ppt = copy.copy(cfg)
     setattr(cfg_ppt, "freeze_m_layers", int(freeze_m_layers))
@@ -415,8 +445,83 @@ def train_target_ppt_multiyhat(
         "val_metrics": val_metrics,
         "trainable_params": int(count_trainable_params(model)),
         "cfg": asdict(cfg) if hasattr(cfg, "__dict__") else None,
+
+        "yhat_mlp_val_acc": float(single_yhat_metrics_val["mlp"]["acc"]),
+        "yhat_mlp_val_auprc": float(single_yhat_metrics_val["mlp"]["auprc"]),
+
+        "yhat_rf_val_acc": float(single_yhat_metrics_val["rf"]["acc"]),
+        "yhat_rf_val_auprc": float(single_yhat_metrics_val["rf"]["auprc"]),
+
+        "yhat_svc_val_acc": float(single_yhat_metrics_val["svc"]["acc"]),
+        "yhat_svc_val_auprc": float(single_yhat_metrics_val["svc"]["auprc"]),
+
+        "ensemble_val_acc": float(ensemble_val_metrics["acc"]),
+        "ensemble_val_auprc": float(ensemble_val_metrics["auprc"]),
+
+        "ensemble_test_metrics": ensemble_test_metrics,
     }
     return model, info
+
+
+
+
+
+
+
+@torch.no_grad()
+def eval_single_yhat_metrics(yhat: np.ndarray, y: np.ndarray) -> Dict[str, float]:
+    from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, average_precision_score
+
+    y = np.asarray(y).reshape(-1)
+    yhat = np.asarray(yhat).reshape(-1)
+
+    preds = (yhat >= 0).astype(np.float32)
+
+    out = {
+        "acc": float(accuracy_score(y, preds)),
+        "f1": float(f1_score(y, preds, zero_division=0)),
+    }
+
+    if len(np.unique(y)) >= 2:
+        out["auroc"] = float(roc_auc_score(y, yhat))
+        out["auprc"] = float(average_precision_score(y, yhat))
+    else:
+        out["auroc"] = float("nan")
+        out["auprc"] = float("nan")
+
+    return out
+
+def fit_linear_ensemble(yhat_tr: np.ndarray, y_tr: np.ndarray):
+    """
+    Fit: logit = beta^T yhat + gamma
+    """
+    from sklearn.linear_model import LogisticRegression
+
+    clf = LogisticRegression(fit_intercept=True, max_iter=1000)
+    clf.fit(yhat_tr, y_tr.reshape(-1))
+
+    return clf
+
+
+def eval_linear_ensemble(clf, yhat: np.ndarray, y: np.ndarray) -> Dict[str, float]:
+    from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, average_precision_score
+
+    logits = clf.decision_function(yhat)
+    preds = (logits >= 0).astype(np.float32)
+
+    out = {
+        "acc": float(accuracy_score(y, preds)),
+        "f1": float(f1_score(y, preds, zero_division=0)),
+    }
+
+    if len(np.unique(y)) >= 2:
+        out["auroc"] = float(roc_auc_score(y, logits))
+        out["auprc"] = float(average_precision_score(y, logits))
+    else:
+        out["auroc"] = float("nan")
+        out["auprc"] = float("nan")
+
+    return out
 
 
 # ============================================================
@@ -437,15 +542,15 @@ def main():
         hidden_dim=128,
         depth=8,
         output_dim=1,
-        lr=5e-5,
+        lr=1e-4,
         weight_decay=1e-5,
         batch_size=64,
         epochs=200,
         freeze_m_layers=0,
         ppt_init_alpha=0.0,
         ppt_init_gamma=0.0,
-        ppt_lr_base=5e-5,
-        ppt_lr_scalars=5e-4,
+        ppt_lr_base=1e-4,
+        ppt_lr_scalars=1e-3,
         lora_r=4,
         lora_alpha=8.0,
         lora_dropout=0.0,
@@ -486,6 +591,19 @@ def main():
         )
         source_rf_model = train_source_rf(data["source_splits"], seed=seed)
         source_svc_model = train_source_svc(data["source_splits"])
+
+        print("\n[source_mlp_model architecture]")
+        print(source_mlp_model)
+
+        if hasattr(source_mlp_model, "blocks"):
+            print(f"[source_mlp_model] depth_from_model = {len(source_mlp_model.blocks)}")
+            hidden_list = []
+            for blk in source_mlp_model.blocks:
+                if hasattr(blk, "linear"):
+                    hidden_list.append(blk.linear.out_features)
+                elif hasattr(blk, "out_features"):
+                    hidden_list.append(blk.out_features)
+            print(f"[source_mlp_model] hidden_from_model = {hidden_list}")
 
         save_source_checkpoint(
             model=source_mlp_model,
@@ -565,8 +683,8 @@ def main():
             source_mlp=source_mlp_model,
             source_rf=source_rf_model,
             source_svc=source_svc_model,
-            init_from_source=True,
-            freeze_m_layers=4,
+            init_from_source=False,
+            freeze_m_layers=0,
             device=device,
             debugmode=False,
         )
@@ -631,6 +749,19 @@ def main():
                 "ppt_multiyhat_beta2": float(target_ppt_multi_info["beta2"]),
                 "ppt_multiyhat_beta3": float(target_ppt_multi_info["beta3"]),
                 "ppt_multiyhat_gamma": float(target_ppt_multi_info["gamma"]),
+
+
+                "yhat_mlp_val_acc": float(target_ppt_multi_info["yhat_mlp_val_acc"]),
+                "yhat_mlp_val_auprc": float(target_ppt_multi_info["yhat_mlp_val_auprc"]),
+
+                "yhat_rf_val_acc": float(target_ppt_multi_info["yhat_rf_val_acc"]),
+                "yhat_rf_val_auprc": float(target_ppt_multi_info["yhat_rf_val_auprc"]),
+
+                "yhat_svc_val_acc": float(target_ppt_multi_info["yhat_svc_val_acc"]),
+                "yhat_svc_val_auprc": float(target_ppt_multi_info["yhat_svc_val_auprc"]),
+
+                "ensemble_val_acc": float(target_ppt_multi_info["ensemble_val_acc"]),
+                "ensemble_val_auprc": float(target_ppt_multi_info["ensemble_val_auprc"]),
             }
         )
 
