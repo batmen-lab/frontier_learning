@@ -151,5 +151,6 @@ class RealDataConfighmp2toibd200:
     loss_hist_dir: str = "loss_hist_real"
     result_dir: str = "real_result"
 
-    ppt_init_method="logistic"
-    ppt_init_use_abs=True
+    ppt_init_method: str = "logistic"
+    ppt_init_use_abs: bool = False
+    #ppt_init_beta_vec: list[float] = field(default_factory=lambda: [1/3, 1/3, 1/3])
