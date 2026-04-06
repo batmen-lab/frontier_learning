@@ -48,11 +48,6 @@ from analysis_svc_hmp2toibd200 import fit_linear_svc
 class MultiYhatPPTransferModel(nn.Module):
     """
     y_pred = alpha * base(X) + sum_j beta_j * yhat_j + gamma
-
-    Here yhat has shape (n, k). For this script we use k=3:
-        1) source MLP logit
-        2) source RF logit(prob)
-        3) source LinearSVC decision score
     """
 
     def __init__(
@@ -62,22 +57,32 @@ class MultiYhatPPTransferModel(nn.Module):
         init_alpha: float = 0.0,
         init_beta: Optional[List[float]] = None,
         init_gamma: float = 0.0,
+        random_init: bool = False,
     ):
         super().__init__()
         self.base = base
         self.n_yhat = int(n_yhat)
 
-        if init_beta is None:
-            init_beta = [1.0 / self.n_yhat] * self.n_yhat
-        init_beta = np.asarray(init_beta, dtype=np.float32).reshape(-1)
-        if init_beta.shape[0] != self.n_yhat:
-            raise ValueError(
-                f"init_beta length must equal n_yhat={self.n_yhat}, got {init_beta.shape[0]}"
-            )
+        if random_init:
+            self.alpha = nn.Parameter(torch.empty(1, dtype=torch.float32))
+            self.beta = nn.Parameter(torch.empty(self.n_yhat, dtype=torch.float32))
+            self.gamma = nn.Parameter(torch.empty(1, dtype=torch.float32))
 
-        self.alpha = nn.Parameter(torch.tensor([init_alpha], dtype=torch.float32))
-        self.beta = nn.Parameter(torch.tensor(init_beta, dtype=torch.float32))
-        self.gamma = nn.Parameter(torch.tensor([init_gamma], dtype=torch.float32))
+            nn.init.normal_(self.alpha, mean=0.0, std=0.02)
+            nn.init.normal_(self.beta, mean=0.0, std=0.02)
+            nn.init.normal_(self.gamma, mean=0.0, std=0.02)
+        else:
+            if init_beta is None:
+                init_beta = [1.0 / self.n_yhat] * self.n_yhat
+            init_beta = np.asarray(init_beta, dtype=np.float32).reshape(-1)
+            if init_beta.shape[0] != self.n_yhat:
+                raise ValueError(
+                    f"init_beta length must equal n_yhat={self.n_yhat}, got {init_beta.shape[0]}"
+                )
+
+            self.alpha = nn.Parameter(torch.tensor([init_alpha], dtype=torch.float32))
+            self.beta = nn.Parameter(torch.tensor(init_beta, dtype=torch.float32))
+            self.gamma = nn.Parameter(torch.tensor([init_gamma], dtype=torch.float32))
 
     def forward(self, x: torch.Tensor, yhat: torch.Tensor) -> torch.Tensor:
         pred_base = self.base(x)
@@ -338,8 +343,6 @@ def compute_data_driven_init_weights(
         }
 
     if method == "manual":
-        # this function should not normally be called in manual mode,
-        # but keep a safe fallback
         w = uniform
         return float(w[0]), w[1:].tolist(), {
             "init_method": method,
@@ -347,6 +350,15 @@ def compute_data_driven_init_weights(
             "init_weights_4d": w.tolist(),
             "init_feature_names": feature_names,
             "init_fallback_reason": "manual mode fallback",
+        }
+
+    if method == "random":
+        return 0.0, [0.0, 0.0, 0.0], {
+            "init_method": method,
+            "init_raw_scores": None,
+            "init_weights_4d": None,
+            "init_feature_names": feature_names,
+            "init_fallback_reason": "random init handled in model constructor",
         }
 
     if method == "logistic":
@@ -655,6 +667,19 @@ def train_target_ppt_multiyhat(
             "init_weights_4d": [float(init_alpha)] + [float(v) for v in init_beta],
             "init_feature_names": ["base", "mlp", "rf", "svc"],
         }
+        random_scalar_init = False
+
+    elif init_method == "random":
+        init_alpha = 0.0
+        init_beta = [0.0, 0.0, 0.0]
+        init_info = {
+            "init_method": "random",
+            "init_weights_4d": None,
+            "init_feature_names": ["base", "mlp", "rf", "svc"],
+            "init_fallback_reason": "random scalar init without normalization",
+        }
+        random_scalar_init = True
+
     else:
         init_alpha, init_beta, init_info = compute_data_driven_init_weights(
             base=base,
@@ -665,6 +690,7 @@ def train_target_ppt_multiyhat(
             method=init_method,
             use_abs_for_logistic=init_use_abs,
         )
+        random_scalar_init = False
 
     print(
         f"[target_ppt_multiyhat][seed={seed}] init_method={init_method} | "
@@ -683,6 +709,7 @@ def train_target_ppt_multiyhat(
         init_alpha=init_alpha,
         init_beta=init_beta,
         init_gamma=init_gamma,
+        random_init=random_scalar_init,
     ).to(device)
 
     if y_tr.ndim == 1:
@@ -843,7 +870,7 @@ def main():
         ppt_init_gamma=0.0,
 
         # new init controls
-        ppt_init_method="logistic",   # choices: manual / logistic / corr / auprc
+        ppt_init_method="random",   # choices: manual / random / logistic / corr / auprc
         ppt_init_use_abs=False,       # only used when method == "logistic"
 
         ppt_lr_base=1e-4,
@@ -1057,8 +1084,8 @@ def main():
                 source_mlp=source_mlp_model,
                 source_rf=source_rf_model,
                 source_svc=source_svc_model,
-                init_from_source=True,
-                freeze_m_layers=4,
+                init_from_source=False,
+                freeze_m_layers=0,
                 device=device,
                 debugmode=False,
             )
