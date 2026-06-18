@@ -68,3 +68,12 @@ dist/
 OfficeHomeDataset/
 object/__pycache__/
 object/ckps/
+Datasets/
+visda*
+Tests/
+*Dataset
+Saved_Results/
+log*
+results*
+mimiciv_notes_zeroshotmatrix/
+*out

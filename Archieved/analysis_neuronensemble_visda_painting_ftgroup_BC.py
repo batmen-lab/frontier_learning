@@ -1,0 +1,789 @@
+import os
+import sys
+import os.path as osp
+import argparse
+import copy
+import random
+import csv
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader, TensorDataset
+from torchvision import transforms
+import matplotlib.pyplot as plt
+
+from sklearn.preprocessing import StandardScaler
+
+CURRENT_DIR = osp.dirname(osp.abspath(__file__))
+PROJECT_ROOT = osp.dirname(CURRENT_DIR)
+OBJECT_DIR = osp.join(PROJECT_ROOT, "object")
+
+if OBJECT_DIR not in sys.path:
+    sys.path.insert(0, OBJECT_DIR)
+
+import network
+from data_list import ImageList
+from loss import CrossEntropyLabelSmooth
+
+
+TARGET_DOMAIN = "painting"
+SOURCE_DOMAINS = ["real", "clipart", "sketch"]
+CLASS_NUM = 345
+
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def image_train(resize_size=256, crop_size=224):
+    return transforms.Compose([
+        transforms.Resize((resize_size, resize_size)),
+        transforms.RandomCrop(crop_size),
+        transforms.RandomHorizontalFlip(),
+        transforms.ToTensor(),
+        transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+        ),
+    ])
+
+
+def image_test(resize_size=256, crop_size=224):
+    return transforms.Compose([
+        transforms.Resize((resize_size, resize_size)),
+        transforms.CenterCrop(crop_size),
+        transforms.ToTensor(),
+        transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+        ),
+    ])
+
+
+def read_txt_with_abs_paths(txt_path, data_root):
+    lines_abs = []
+    with open(txt_path, "r") as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) < 2:
+                continue
+
+            img_rel = parts[0]
+            label = parts[-1]
+            img_path = img_rel if osp.isabs(img_rel) else osp.join(data_root, img_rel)
+            lines_abs.append(f"{img_path} {label}\n")
+
+    return lines_abs
+
+
+def stratified_split_lines(lines, val_ratio, seed):
+    label_to_lines = {}
+
+    for line in lines:
+        parts = line.strip().split()
+        label = int(parts[-1])
+        label_to_lines.setdefault(label, []).append(line)
+
+    rng = random.Random(seed)
+    train_lines, val_lines = [], []
+
+    for _, label_lines in label_to_lines.items():
+        rng.shuffle(label_lines)
+        n_val = max(1, int(len(label_lines) * val_ratio)) if len(label_lines) > 1 else 0
+        val_lines.extend(label_lines[:n_val])
+        train_lines.extend(label_lines[n_val:])
+
+    rng.shuffle(train_lines)
+    rng.shuffle(val_lines)
+
+    return train_lines, val_lines
+
+
+def build_image_loader(lines, batch_size, num_workers, train=False):
+    dset = ImageList(lines, transform=image_train() if train else image_test())
+
+    return DataLoader(
+        dset,
+        batch_size=batch_size,
+        shuffle=train,
+        num_workers=num_workers,
+        drop_last=False,
+        pin_memory=True,
+        persistent_workers=(num_workers > 0),
+    )
+
+
+def build_shot_model(class_num=CLASS_NUM, bottleneck=256):
+    netF = network.ResBase(res_name="resnet50").cuda()
+
+    netB = network.feat_bottleneck(
+        type="bn",
+        feature_dim=netF.in_features,
+        bottleneck_dim=bottleneck,
+    ).cuda()
+
+    netC = network.feat_classifier(
+        type="wn",
+        class_num=class_num,
+        bottleneck_dim=bottleneck,
+    ).cuda()
+
+    return netF, netB, netC
+
+
+def load_full_model_from_dir(model_dir, bottleneck=256):
+    netF, netB, netC = build_shot_model(bottleneck=bottleneck)
+
+    netF.load_state_dict(torch.load(osp.join(model_dir, "source_F.pt"), map_location="cuda"))
+    netB.load_state_dict(torch.load(osp.join(model_dir, "source_B.pt"), map_location="cuda"))
+    netC.load_state_dict(torch.load(osp.join(model_dir, "source_C.pt"), map_location="cuda"))
+
+    return netF, netB, netC
+
+
+def save_full_model(netF, netB, netC, out_dir):
+    torch.save(netF.state_dict(), osp.join(out_dir, "source_F.pt"))
+    torch.save(netB.state_dict(), osp.join(out_dir, "source_B.pt"))
+    torch.save(netC.state_dict(), osp.join(out_dir, "source_C.pt"))
+
+
+def open_bottleneck_fc_only(netF, netB, netC):
+    """
+    Finetune rule:
+    - Freeze all ResNet backbone parameters.
+    - Open all bottleneck parameters.
+    - Open all classifier/fc parameters.
+    """
+
+    for p in netF.parameters():
+        p.requires_grad = False
+
+    for p in netB.parameters():
+        p.requires_grad = True
+
+    for p in netC.parameters():
+        p.requires_grad = True
+
+
+def count_trainable_params(netF, netB, netC):
+    nF = sum(p.numel() for p in netF.parameters() if p.requires_grad)
+    nB = sum(p.numel() for p in netB.parameters() if p.requires_grad)
+    nC = sum(p.numel() for p in netC.parameters() if p.requires_grad)
+    return nF, nB, nC, nF + nB + nC
+
+
+def make_optimizer(args, netF, netB, netC):
+    param_group = []
+
+    for _, p in netB.named_parameters():
+        if p.requires_grad:
+            param_group.append({"params": p, "lr": args.ft_lr})
+
+    for _, p in netC.named_parameters():
+        if p.requires_grad:
+            param_group.append({"params": p, "lr": args.ft_lr})
+
+    optimizer = optim.SGD(
+        param_group,
+        momentum=0.9,
+        weight_decay=args.ft_weight_decay,
+        nesterov=True,
+    )
+
+    for group in optimizer.param_groups:
+        group["lr0"] = group["lr"]
+
+    return optimizer
+
+
+def lr_scheduler(optimizer, iter_num, max_iter, gamma=10, power=0.75):
+    decay = (1 + gamma * iter_num / max_iter) ** (-power)
+
+    for group in optimizer.param_groups:
+        group["lr"] = group["lr0"] * decay
+
+    return optimizer
+
+
+@torch.no_grad()
+def eval_full_model(loader, netF, netB, netC, criterion=None):
+    netF.eval()
+    netB.eval()
+    netC.eval()
+
+    total_loss = 0.0
+    total_correct = 0
+    total_num = 0
+
+    for inputs, labels in loader:
+        inputs = inputs.cuda(non_blocking=True)
+        labels = labels.cuda(non_blocking=True).long()
+
+        logits = netC(netB(netF(inputs)))
+
+        if criterion is not None:
+            loss = criterion(logits, labels)
+            total_loss += loss.item() * labels.size(0)
+
+        pred = torch.argmax(logits, dim=1)
+        total_correct += (pred == labels).sum().item()
+        total_num += labels.size(0)
+
+    avg_loss = total_loss / max(total_num, 1) if criterion is not None else np.nan
+    acc = 100.0 * total_correct / max(total_num, 1)
+
+    return avg_loss, acc
+
+
+def save_loss_curve(train_losses, val_losses, out_path, title):
+    plt.figure(figsize=(7, 5))
+    plt.plot(train_losses, label="train loss")
+    plt.plot(val_losses, label="val loss")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.title(title)
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=200)
+    plt.close()
+
+
+def finetune_source_to_target(args, source_domain, train_loader, val_loader, test_loader):
+    src_dir = osp.join(args.source_ckpt_root, source_domain)
+    out_dir = osp.join(args.out_dir, f"{source_domain}_to_{TARGET_DOMAIN}_finetune_BC")
+    os.makedirs(out_dir, exist_ok=True)
+
+    if args.reuse_finetune and all(
+        osp.exists(osp.join(out_dir, f))
+        for f in ["source_F.pt", "source_B.pt", "source_C.pt"]
+    ):
+        print(f"[reuse] {source_domain}_to_{TARGET_DOMAIN}_finetune_BC exists. Skipping training.", flush=True)
+        netF, netB, netC = load_full_model_from_dir(out_dir, bottleneck=args.bottleneck)
+        _, test_acc = eval_full_model(test_loader, netF, netB, netC)
+        del netF, netB, netC
+        torch.cuda.empty_cache()
+        return out_dir, test_acc
+
+    print(f"\n===== Finetune bottleneck + fc only: {source_domain} -> {TARGET_DOMAIN} =====", flush=True)
+
+    netF, netB, netC = load_full_model_from_dir(src_dir, bottleneck=args.bottleneck)
+
+    open_bottleneck_fc_only(netF, netB, netC)
+
+    nF, nB, nC, nTotal = count_trainable_params(netF, netB, netC)
+    print(
+        f"Trainable params | netF frozen: {nF:,} | "
+        f"netB: {nB:,} | netC: {nC:,} | total: {nTotal:,}",
+        flush=True,
+    )
+
+    criterion = CrossEntropyLabelSmooth(
+        num_classes=CLASS_NUM,
+        epsilon=args.smooth,
+    ).cuda()
+
+    optimizer = make_optimizer(args, netF, netB, netC)
+
+    max_iter = args.ft_epochs * len(train_loader)
+    iter_num = 0
+
+    best_val_loss = float("inf")
+    best_epoch = -1
+
+    train_losses = []
+    val_losses = []
+    val_accs = []
+
+    log_path = osp.join(out_dir, "log.txt")
+    with open(log_path, "w") as f:
+        f.write(f"Finetune from {source_domain} to {TARGET_DOMAIN}\n")
+        f.write("Finetune setting: only bottleneck + classifier/fc are trainable.\n")
+        f.write("Frozen: entire ResNet backbone netF.\n")
+        f.write(f"source checkpoint: {src_dir}\n")
+        f.write(f"ft_epochs: {args.ft_epochs}\n")
+        f.write(f"ft_lr: {args.ft_lr}\n")
+        f.write(f"ft_weight_decay: {args.ft_weight_decay}\n")
+        f.write(f"val_ratio: {args.val_ratio}\n")
+        f.write(f"trainable_netF_params: {nF}\n")
+        f.write(f"trainable_netB_params: {nB}\n")
+        f.write(f"trainable_netC_params: {nC}\n")
+        f.write(f"trainable_total_params: {nTotal}\n")
+        f.write("Test is evaluated only once after selecting best checkpoint by val loss.\n\n")
+
+    for epoch in range(1, args.ft_epochs + 1):
+        netF.eval()
+        netB.train()
+        netC.train()
+
+        total_loss = 0.0
+        total_num = 0
+
+        for inputs, labels in train_loader:
+            if inputs.size(0) == 1:
+                continue
+
+            iter_num += 1
+            lr_scheduler(optimizer, iter_num, max_iter)
+
+            inputs = inputs.cuda(non_blocking=True)
+            labels = labels.cuda(non_blocking=True).long()
+
+            with torch.no_grad():
+                feats = netF(inputs)
+
+            logits = netC(netB(feats))
+            loss = criterion(logits, labels)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            total_loss += loss.item() * labels.size(0)
+            total_num += labels.size(0)
+
+        train_loss = total_loss / max(total_num, 1)
+        val_loss, val_acc = eval_full_model(val_loader, netF, netB, netC, criterion)
+
+        train_losses.append(train_loss)
+        val_losses.append(val_loss)
+        val_accs.append(val_acc)
+
+        msg = (
+            f"Epoch {epoch:03d}/{args.ft_epochs} | "
+            f"train_loss={train_loss:.4f} | "
+            f"val_loss={val_loss:.4f} | "
+            f"val_acc={val_acc:.2f}%"
+        )
+        print(msg, flush=True)
+
+        with open(log_path, "a") as f:
+            f.write(msg + "\n")
+
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            best_epoch = epoch
+            save_full_model(netF, netB, netC, out_dir)
+
+    best_netF, best_netB, best_netC = load_full_model_from_dir(out_dir, bottleneck=args.bottleneck)
+    _, final_test_acc = eval_full_model(test_loader, best_netF, best_netB, best_netC)
+
+    np.savez(
+        osp.join(out_dir, "loss_history.npz"),
+        train_loss=np.array(train_losses),
+        val_loss=np.array(val_losses),
+        val_acc=np.array(val_accs),
+        best_epoch=best_epoch,
+        best_val_loss=best_val_loss,
+        final_test_acc=final_test_acc,
+    )
+
+    save_loss_curve(
+        train_losses,
+        val_losses,
+        osp.join(out_dir, "loss_curve.png"),
+        title=f"{source_domain} -> {TARGET_DOMAIN} finetune bottleneck+fc only",
+    )
+
+    with open(log_path, "a") as f:
+        f.write("\n")
+        f.write(f"Best epoch: {best_epoch}\n")
+        f.write(f"Best val loss: {best_val_loss:.6f}\n")
+        f.write(f"Final test acc at best val checkpoint: {final_test_acc:.4f}\n")
+
+    del netF, netB, netC, best_netF, best_netB, best_netC
+    torch.cuda.empty_cache()
+
+    return out_dir, final_test_acc
+
+
+@torch.no_grad()
+def extract_bottleneck(loader, netF, netB):
+    netF.eval()
+    netB.eval()
+
+    feats_all = []
+    labels_all = []
+
+    for inputs, labels in loader:
+        inputs = inputs.cuda(non_blocking=True)
+        feats = netB(netF(inputs))
+
+        feats_all.append(feats.cpu().numpy())
+        labels_all.append(labels.numpy())
+
+    X = np.concatenate(feats_all, axis=0)
+    y = np.concatenate(labels_all, axis=0).astype(int)
+
+    return X, y
+
+
+def extract_stacked_features(args, model_specs, loader, split_name):
+    blocks = []
+    y_ref = None
+
+    for spec in model_specs:
+        print(f"Extracting {split_name} bottleneck: {spec['name']}", flush=True)
+
+        netF, netB, _ = load_full_model_from_dir(spec["ckpt_dir"], bottleneck=args.bottleneck)
+        X, y = extract_bottleneck(loader, netF, netB)
+
+        blocks.append(X)
+
+        if y_ref is None:
+            y_ref = y
+        else:
+            assert np.array_equal(y_ref, y), "Label order mismatch."
+
+        del netF, netB
+        torch.cuda.empty_cache()
+
+    X_stack = np.concatenate(blocks, axis=1)
+    print(f"{split_name} stacked feature shape: {X_stack.shape}", flush=True)
+
+    return X_stack, y_ref
+
+
+def make_tensor_loader(X, y, batch_size, shuffle):
+    X_tensor = torch.tensor(X, dtype=torch.float32)
+    y_tensor = torch.tensor(y, dtype=torch.long)
+
+    return DataLoader(
+        TensorDataset(X_tensor, y_tensor),
+        batch_size=batch_size,
+        shuffle=shuffle,
+        num_workers=0,
+        drop_last=False,
+        pin_memory=True,
+    )
+
+
+class LinearHead(nn.Module):
+    def __init__(self, input_dim, class_num):
+        super().__init__()
+        self.fc = nn.Linear(input_dim, class_num)
+
+    def forward(self, x):
+        return self.fc(x)
+
+
+def eval_head(model, loader):
+    model.eval()
+    total_correct = 0
+    total_num = 0
+
+    with torch.no_grad():
+        for X, y in loader:
+            X = X.cuda(non_blocking=True)
+            y = y.cuda(non_blocking=True)
+
+            logits = model(X)
+            pred = torch.argmax(logits, dim=1)
+
+            total_correct += (pred == y).sum().item()
+            total_num += y.size(0)
+
+    return 100.0 * total_correct / max(total_num, 1)
+
+
+def train_linear_head(args, X_train, y_train, X_val, y_val, weight_decay):
+    train_loader = make_tensor_loader(X_train, y_train, args.head_batch_size, shuffle=True)
+    val_loader = make_tensor_loader(X_val, y_val, args.head_batch_size, shuffle=False)
+
+    model = LinearHead(X_train.shape[1], CLASS_NUM).cuda()
+
+    criterion = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=args.head_lr,
+        weight_decay=weight_decay,
+    )
+
+    best_val_acc = -1.0
+    best_state = None
+
+    for epoch in range(1, args.head_epochs + 1):
+        model.train()
+        total_loss = 0.0
+        total_num = 0
+
+        for X, y in train_loader:
+            X = X.cuda(non_blocking=True)
+            y = y.cuda(non_blocking=True)
+
+            logits = model(X)
+            loss = criterion(logits, y)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            total_loss += loss.item() * y.size(0)
+            total_num += y.size(0)
+
+        train_loss = total_loss / max(total_num, 1)
+        val_acc = eval_head(model, val_loader)
+
+        print(
+            f"head wd={weight_decay:g} | "
+            f"epoch={epoch:03d}/{args.head_epochs} | "
+            f"train_loss={train_loss:.4f} | val_acc={val_acc:.2f}%",
+            flush=True,
+        )
+
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            best_state = {
+                k: v.detach().cpu().clone()
+                for k, v in model.state_dict().items()
+            }
+
+    model.load_state_dict(best_state)
+
+    return model, best_val_acc
+
+
+def run_ensemble(args, model_specs, train_lines, val_lines, test_lines):
+    print("\n===== Extract ensemble bottleneck features =====", flush=True)
+
+    train_loader = build_image_loader(train_lines, args.extract_batch_size, args.num_workers, train=False)
+    val_loader = build_image_loader(val_lines, args.extract_batch_size, args.num_workers, train=False)
+    test_loader = build_image_loader(test_lines, args.extract_batch_size, args.num_workers, train=False)
+
+    feature_cache = osp.join(args.out_dir, f"ensemble_features_{TARGET_DOMAIN}_direct_plus_ft_BC.npz")
+
+    if osp.exists(feature_cache) and args.reuse_features:
+        print(f"[reuse] Loading cached features: {feature_cache}", flush=True)
+        data = np.load(feature_cache, allow_pickle=True)
+        X_train = data["X_train"]
+        y_train = data["y_train"]
+        X_val = data["X_val"]
+        y_val = data["y_val"]
+        X_test = data["X_test"]
+        y_test = data["y_test"]
+    else:
+        X_train, y_train = extract_stacked_features(args, model_specs, train_loader, "ensemble_train")
+        X_val, y_val = extract_stacked_features(args, model_specs, val_loader, "ensemble_val")
+        X_test, y_test = extract_stacked_features(args, model_specs, test_loader, "ensemble_test")
+
+        np.savez(
+            feature_cache,
+            X_train=X_train,
+            y_train=y_train,
+            X_val=X_val,
+            y_val=y_val,
+            X_test=X_test,
+            y_test=y_test,
+            model_names=np.array([m["name"] for m in model_specs]),
+        )
+
+    scaler = StandardScaler()
+    X_train_std = scaler.fit_transform(X_train).astype(np.float32)
+    X_val_std = scaler.transform(X_val).astype(np.float32)
+    X_test_std = scaler.transform(X_test).astype(np.float32)
+
+    best_wd = None
+    best_val_acc = -1.0
+    best_model = None
+    records = []
+
+    print("\n===== Train GPU logistic ensemble head =====", flush=True)
+
+    for wd in args.head_weight_decays:
+        model, val_acc = train_linear_head(
+            args,
+            X_train_std,
+            y_train,
+            X_val_std,
+            y_val,
+            weight_decay=wd,
+        )
+
+        records.append((wd, val_acc))
+
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            best_wd = wd
+            best_model = copy.deepcopy(model)
+
+        del model
+        torch.cuda.empty_cache()
+
+    test_loader_head = make_tensor_loader(X_test_std, y_test, args.head_batch_size, shuffle=False)
+    ensemble_test_acc = eval_head(best_model, test_loader_head)
+
+    torch.save(best_model.state_dict(), osp.join(args.out_dir, "ensemble_gpu_logreg_head.pt"))
+
+    return ensemble_test_acc, best_val_acc, best_wd, records
+
+
+def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--data_root", type=str, default=osp.join(PROJECT_ROOT, "VisDA_Dataset"))
+    parser.add_argument("--source_ckpt_root", type=str, default=osp.join(PROJECT_ROOT, "visda_source_checkpoints"))
+    parser.add_argument("--out_dir", type=str, default=osp.join(PROJECT_ROOT, "visda_painting_target_BC_ensemble"))
+
+    parser.add_argument("--gpu_id", type=str, default="0")
+    parser.add_argument("--seed", type=int, default=2020)
+
+    parser.add_argument("--bottleneck", type=int, default=256)
+    parser.add_argument("--val_ratio", type=float, default=0.1)
+
+    parser.add_argument("--ft_epochs", type=int, default=30)
+    parser.add_argument("--ft_lr", type=float, default=1e-2)
+    parser.add_argument("--ft_weight_decay", type=float, default=1e-3)
+    parser.add_argument("--smooth", type=float, default=0.1)
+
+    parser.add_argument("--image_batch_size", type=int, default=256)
+    parser.add_argument("--extract_batch_size", type=int, default=512)
+    parser.add_argument("--num_workers", type=int, default=8)
+
+    parser.add_argument("--head_epochs", type=int, default=30)
+    parser.add_argument("--head_lr", type=float, default=1e-3)
+    parser.add_argument("--head_batch_size", type=int, default=4096)
+    parser.add_argument(
+        "--head_weight_decays",
+        type=float,
+        nargs="+",
+        default=[1e-1, 3e-2, 1e-2, 3e-3, 1e-3],
+    )
+
+    parser.add_argument("--reuse_finetune", action="store_true")
+    parser.add_argument("--reuse_features", action="store_true")
+
+    args = parser.parse_args()
+
+    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu_id
+    set_seed(args.seed)
+
+    args.data_root = osp.abspath(args.data_root)
+    args.source_ckpt_root = osp.abspath(args.source_ckpt_root)
+    args.out_dir = osp.abspath(args.out_dir)
+
+    os.makedirs(args.out_dir, exist_ok=True)
+
+    print("DATA_ROOT:", args.data_root, flush=True)
+    print("SOURCE_CKPT_ROOT:", args.source_ckpt_root, flush=True)
+    print("OUT_DIR:", args.out_dir, flush=True)
+    print("Target:", TARGET_DOMAIN, flush=True)
+    print("Finetune sources:", SOURCE_DOMAINS, flush=True)
+    print("Finetune rule: only bottleneck + classifier/fc are trainable.", flush=True)
+    print("Frozen: entire ResNet backbone netF.", flush=True)
+
+    target_train_txt = osp.join(args.data_root, f"{TARGET_DOMAIN}_train.txt")
+    target_test_txt = osp.join(args.data_root, f"{TARGET_DOMAIN}_test.txt")
+
+    target_train_full_lines = read_txt_with_abs_paths(target_train_txt, args.data_root)
+    target_test_lines = read_txt_with_abs_paths(target_test_txt, args.data_root)
+
+    train_lines, val_lines = stratified_split_lines(
+        target_train_full_lines,
+        val_ratio=args.val_ratio,
+        seed=args.seed,
+    )
+
+    train_loader = build_image_loader(train_lines, args.image_batch_size, args.num_workers, train=True)
+    val_loader = build_image_loader(val_lines, args.image_batch_size, args.num_workers, train=False)
+    test_loader = build_image_loader(target_test_lines, args.image_batch_size, args.num_workers, train=False)
+
+    base_results = {}
+
+    print(f"\n===== Evaluate {TARGET_DOMAIN}_direct from source_ckpt_root/{TARGET_DOMAIN} =====", flush=True)
+    target_direct_dir = osp.join(args.source_ckpt_root, TARGET_DOMAIN)
+    netF, netB, netC = load_full_model_from_dir(target_direct_dir, bottleneck=args.bottleneck)
+    _, target_direct_test_acc = eval_full_model(test_loader, netF, netB, netC)
+    base_results[f"{TARGET_DOMAIN}_direct"] = target_direct_test_acc
+    print(f"{TARGET_DOMAIN}_direct test_acc={target_direct_test_acc:.2f}%", flush=True)
+    del netF, netB, netC
+    torch.cuda.empty_cache()
+
+    ft_model_dirs = {}
+
+    for src in SOURCE_DOMAINS:
+        ft_dir, ft_test_acc = finetune_source_to_target(
+            args,
+            src,
+            train_loader,
+            val_loader,
+            test_loader,
+        )
+        name = f"{src}_to_{TARGET_DOMAIN}_finetune_BC"
+        ft_model_dirs[name] = ft_dir
+        base_results[name] = ft_test_acc
+
+    model_specs = [
+        {
+            "name": f"{TARGET_DOMAIN}_direct",
+            "ckpt_dir": target_direct_dir,
+        }
+    ]
+
+    for src in SOURCE_DOMAINS:
+        name = f"{src}_to_{TARGET_DOMAIN}_finetune_BC"
+        model_specs.append({
+            "name": name,
+            "ckpt_dir": ft_model_dirs[name],
+        })
+
+    ensemble_test_acc, ensemble_val_acc, best_wd, head_records = run_ensemble(
+        args,
+        model_specs,
+        train_lines,
+        val_lines,
+        target_test_lines,
+    )
+
+    base_results[f"ensemble_{TARGET_DOMAIN}_direct_plus_ft_BC"] = ensemble_test_acc
+
+    print("\n===== Final comparison =====", flush=True)
+    for k, v in base_results.items():
+        print(f"{k}: {v:.2f}%", flush=True)
+
+    csv_path = osp.join(args.out_dir, "summary_results.csv")
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["method", "test_acc"])
+        for k, v in base_results.items():
+            writer.writerow([k, f"{v:.4f}"])
+
+    txt_path = osp.join(args.out_dir, "results.txt")
+    with open(txt_path, "w") as f:
+        f.write(f"Target = {TARGET_DOMAIN}\n")
+        f.write("Feature set = target_direct + BC finetune_from_source\n")
+        f.write("Models:\n")
+        f.write(f"  {TARGET_DOMAIN}_direct from source_ckpt_root/{TARGET_DOMAIN}\n")
+        for src in SOURCE_DOMAINS:
+            f.write(f"  {src}_to_{TARGET_DOMAIN}_finetune_BC\n")
+
+        f.write("\nCustom data handling:\n")
+        f.write("  relative image paths converted to absolute paths\n")
+        f.write(f"  {TARGET_DOMAIN}_train.txt stratified split into train/val\n")
+        f.write(f"  source-to-target models are finetuned on {TARGET_DOMAIN} train split\n")
+        f.write("  finetune only opens bottleneck + classifier/fc\n")
+        f.write("  entire ResNet backbone netF is frozen during finetune\n")
+        f.write("  ensemble head uses fixed bottleneck features and GPU linear softmax classifier\n")
+        f.write("  test is evaluated only at the end\n")
+
+        f.write("\nBase model test accuracies:\n")
+        for k, v in base_results.items():
+            f.write(f"  {k}: {v:.4f}\n")
+
+        f.write("\nEnsemble head validation records:\n")
+        for wd, acc in head_records:
+            f.write(f"  weight_decay={wd:g}: val_acc={acc:.4f}\n")
+
+        f.write(f"\nBest ensemble weight_decay={best_wd:g}\n")
+        f.write(f"Best ensemble val_acc={ensemble_val_acc:.4f}\n")
+        f.write(f"Final ensemble test_acc={ensemble_test_acc:.4f}\n")
+
+    print(f"\nSaved summary to: {csv_path}", flush=True)
+    print(f"Saved details to: {txt_path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
