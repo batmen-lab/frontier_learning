@@ -295,11 +295,11 @@ def count_trainable_params(model: nn.Module) -> int:
 
 ###########################################################################
 ###########################################################################
-# Prediction Powered Transfer
+# Frontier Learning
 import torch
 import torch.nn as nn
 
-class PPTransferModel(nn.Module):
+class FrontierLearningModel(nn.Module):
     """
     y_pred = alpha * base(X) + beta * yhat + gamma
     base: theta-network
@@ -324,7 +324,7 @@ class PPTransferModel(nn.Module):
             yhat = yhat.view(-1, 1)
         return self.alpha * pred_base + self.beta * yhat + self.gamma
 
-def make_loader_ppt(
+def make_loader_frontier_learning(
     X,
     y,
     yhat,
@@ -354,7 +354,7 @@ def make_loader_ppt(
     ds = TensorDataset(X_t, y_t, yhat_t)
     return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, drop_last=False)
 
-def train_one_epoch_ppt(model, loader, loss_fn, opt) -> float:
+def train_one_epoch_frontier_learning(model, loader, loss_fn, opt) -> float:
     model.train()
     total = 0.0
     n = 0
@@ -370,7 +370,7 @@ def train_one_epoch_ppt(model, loader, loss_fn, opt) -> float:
     return total / max(n, 1)
 
 @torch.no_grad()
-def eval_one_epoch_ppt(model, loader, loss_fn) -> float:
+def eval_one_epoch_frontier_learning(model, loader, loss_fn) -> float:
     model.eval()
     total = 0.0
     n = 0
@@ -517,6 +517,5 @@ def inject_lora_into_layeredmlp(
             )
 
     return model
-
 
 

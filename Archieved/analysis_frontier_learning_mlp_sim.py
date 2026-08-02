@@ -132,7 +132,7 @@ def get_active_dims(shared_n: int, domain: str):
 
 
 class MLPRegressor(nn.Module):
-    def __init__(self, input_dim: int, hidden1: int = 128, hidden2: int = 128, dropout: float = 0.0):
+    def __init__(self, input_dim: int, hidden1: int = 128, hidden2: int = 64, dropout: float = 0.1):
         super().__init__()
 
         self.feature_net = nn.Sequential(
@@ -443,6 +443,7 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
         source_state_dict=source_state_for_constraint,
     )
 
+    # save loss curves
     loss_dir = out_dir / "loss_curves"
     loss_dir.mkdir(parents=True, exist_ok=True)
 
@@ -467,7 +468,7 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
         save_path=loss_dir / f"finetune_shared{shared_n}.png",
     )
 
-    # Individual predictions
+    # individual predictions
     yhat_source_train = predict_mlp(source_model, Xt_train_source_std, device)
     yhat_source_val = predict_mlp(source_model, Xt_val_source_std, device)
     yhat_source_test = predict_mlp(source_model, Xt_test_source_std, device)
@@ -480,7 +481,11 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
     yhat_finetune_val = predict_mlp(finetune_model, Xt_val_std, device)
     yhat_finetune_test = predict_mlp(finetune_model, Xt_test_std, device)
 
-    # Hidden features only for direct and finetune
+    # penultimate features
+    h_source_train = extract_feature(source_model, Xt_train_source_std, device)
+    h_source_val = extract_feature(source_model, Xt_val_source_std, device)
+    h_source_test = extract_feature(source_model, Xt_test_source_std, device)
+
     h_direct_train = extract_feature(direct_model, Xt_train_std, device)
     h_direct_val = extract_feature(direct_model, Xt_val_std, device)
     h_direct_test = extract_feature(direct_model, Xt_test_std, device)
@@ -489,43 +494,9 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
     h_finetune_val = extract_feature(finetune_model, Xt_val_std, device)
     h_finetune_test = extract_feature(finetune_model, Xt_test_std, device)
 
-    # Ensemble:
-    # source_zeroshot uses yhat only
-    # direct and finetune use penultimate hidden features
-    H_train = np.concatenate(
-        [
-            yhat_source_train.reshape(-1, 1),
-            h_direct_train,
-            h_finetune_train,
-        ],
-        axis=1,
-    )
-
-    H_val = np.concatenate(
-        [
-            yhat_source_val.reshape(-1, 1),
-            h_direct_val,
-            h_finetune_val,
-        ],
-        axis=1,
-    )
-
-    H_test = np.concatenate(
-        [
-            yhat_source_test.reshape(-1, 1),
-            h_direct_test,
-            h_finetune_test,
-        ],
-        axis=1,
-    )
-
-    print(
-        f"[check shared_n={shared_n}] "
-        f"yhat_source_train={yhat_source_train.reshape(-1, 1).shape}, "
-        f"h_direct_train={h_direct_train.shape}, "
-        f"h_finetune_train={h_finetune_train.shape}, "
-        f"H_train={H_train.shape}"
-    )
+    H_train = np.concatenate([h_source_train, h_direct_train, h_finetune_train], axis=1)
+    H_val = np.concatenate([h_source_val, h_direct_val, h_finetune_val], axis=1)
+    H_test = np.concatenate([h_source_test, h_direct_test, h_finetune_test], axis=1)
 
     ensemble_model, best_alpha, best_ensemble_val_mse, ensemble_alpha_results = fit_best_ensemble(
         H_train,
@@ -555,14 +526,10 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
             "best_ensemble_val_mse": float(best_ensemble_val_mse),
             "ensemble_alpha_results": ensemble_alpha_results,
             "hidden_dims": [args.hidden1, args.hidden2],
-            "feature_dim": {
-                "source_zeroshot": 1,
-                "target_direct": int(args.hidden2),
-                "target_finetune": int(args.hidden2),
-            },
-            "ensemble_input_dim": int(1 + 2 * args.hidden2),
+            "feature_dim_each_model": args.hidden2,
+            "ensemble_input_dim": int(3 * args.hidden2),
             "ensemble_features": [
-                "source_zeroshot_yhat",
+                "source_penultimate_feature",
                 "target_direct_penultimate_feature",
                 "target_finetune_penultimate_feature",
             ],
@@ -579,34 +546,33 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
             "source_zeroshot": evaluate_regression(yt_train, yhat_source_train),
             "target_direct": evaluate_regression(yt_train, yhat_direct_train),
             "target_finetune": evaluate_regression(yt_train, yhat_finetune_train),
-            "neuron_ensemble": evaluate_regression(yt_train, yhat_ensemble_train),
+            "frontier_learning": evaluate_regression(yt_train, yhat_ensemble_train),
         },
         "target_val": {
             "source_zeroshot": evaluate_regression(yt_val, yhat_source_val),
             "target_direct": evaluate_regression(yt_val, yhat_direct_val),
             "target_finetune": evaluate_regression(yt_val, yhat_finetune_val),
-            "neuron_ensemble": evaluate_regression(yt_val, yhat_ensemble_val),
+            "frontier_learning": evaluate_regression(yt_val, yhat_ensemble_val),
         },
         "target_test": {
             "source_zeroshot": evaluate_regression(yt_test, yhat_source_test),
             "target_direct": evaluate_regression(yt_test, yhat_direct_test),
             "target_finetune": evaluate_regression(yt_test, yhat_finetune_test),
-            "neuron_ensemble": evaluate_regression(yt_test, yhat_ensemble_test),
+            "frontier_learning": evaluate_regression(yt_test, yhat_ensemble_test),
         },
     }
 
-    result_path = out_dir / f"mlp_neuronensemble_results_shared{shared_n}.json"
+    result_path = out_dir / f"mlp_frontier_learning_results_shared{shared_n}.json"
     with open(result_path, "w") as f:
         json.dump(results, f, indent=2)
 
     print("=" * 80)
-    print(f"MLP neuron ensemble simulation | shared_n = {shared_n}")
+    print(f"MLP frontier learning simulation | shared_n = {shared_n}")
     print("=" * 80)
     print(f"source dims: {[int(i + 1) for i in source_dims]}")
     print(f"target dims: {[int(i + 1) for i in target_dims]}")
     print(f"finetune init: {finetune_init}")
-    print(f"ensemble input dim: {H_train.shape[1]}")
-    print(f"best ensemble alpha: {best_alpha}")
+    print(f"finetune_l2sp: {args.finetune_l2sp}")
 
     print("\nTarget test results:")
     for method, metrics in results["target_test"].items():
@@ -617,6 +583,10 @@ def run_one_shared_n(args, paths, data, out_dir: Path, shared_n: int, device):
             f"MAE={metrics['mae']:.6f} "
             f"R2={metrics['r2']:.6f}"
         )
+
+    print("\nBest ensemble alpha:")
+    print(f"  best_alpha = {best_alpha}")
+    print(f"  best_val_mse = {best_ensemble_val_mse:.6f}")
 
     print(f"\nSaved results to: {result_path}")
 
@@ -636,7 +606,7 @@ def main():
     data = load_sim_dataset(paths)
 
     project_root = Path(__file__).resolve().parents[1]
-    out_dir = Path(args.out_dir) if args.out_dir else project_root / "results_neuronensemble_mlp_sim"
+    out_dir = Path(args.out_dir) if args.out_dir else project_root / "results_frontier_learning_mlp_sim"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("\nData paths:")
@@ -644,7 +614,7 @@ def main():
         print(f"  {k}: {v}")
     print(f"\nDevice: {device}")
     print(f"Ridge alphas tried: {args.ridge_alphas}")
-    print("Ensemble design: [source yhat] + [direct hidden] + [finetune hidden]")
+    print(f"Finetune L2-SP: {args.finetune_l2sp}")
 
     all_results = {}
 
@@ -652,7 +622,7 @@ def main():
         results = run_one_shared_n(args, paths, data, out_dir, shared_n, device)
         all_results[f"shared_{shared_n}"] = results
 
-    all_result_path = out_dir / "mlp_neuronensemble_results_all_shared.json"
+    all_result_path = out_dir / "mlp_frontier_learning_results_all_shared.json"
     with open(all_result_path, "w") as f:
         json.dump(all_results, f, indent=2)
 

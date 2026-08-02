@@ -24,7 +24,7 @@ METHOD_LABELS = {
     "CCU_zeroshot": "Zeroshot\n(CCU)",
     "MICU_to_CVICU_finetune": "Finetune\n(MICU)",
     "CVICU_direct": "Train from Scratch\n(CVICU)",
-    "NeuronEnsemble": "Frontier\nLearning",
+    "FrontierLearning": "Frontier\nLearning",
 }
 
 # Blue methods follow the plotting order from light to dark.
@@ -34,7 +34,7 @@ METHOD_COLORS = {
     "CCU_zeroshot": "#7FA9C1",
     "MICU_to_CVICU_finetune": "#557F9F",
     "CVICU_direct": "#2F5878",
-    "NeuronEnsemble": "#CDAA2C",
+    "FrontierLearning": "#CDAA2C",
 }
 
 METHOD_ORDER = [
@@ -42,7 +42,7 @@ METHOD_ORDER = [
     "CCU_zeroshot",
     "MICU_to_CVICU_finetune",
     "CVICU_direct",
-    "NeuronEnsemble",
+    "FrontierLearning",
 ]
 
 BAR_METHOD_ORDER = METHOD_ORDER
@@ -111,7 +111,7 @@ def load_results(result_root: Path) -> pd.DataFrame:
         result_path = (
             seed_dir
             / "ensemble"
-            / "neuronensemble_results.json"
+            / "frontier_learning_results.json"
         )
 
         if not result_path.exists():
@@ -134,11 +134,11 @@ def load_results(result_root: Path) -> pd.DataFrame:
                 )
             )
 
-        # Neuron ensemble
+        # Frontier learning
         rows.append(
             extract_test_row(
                 seed=seed,
-                method="NeuronEnsemble",
+                method="FrontierLearning",
                 test_result=result["ensemble"]["test"],
             )
         )

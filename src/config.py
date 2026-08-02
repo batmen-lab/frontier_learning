@@ -7,7 +7,7 @@ from pathlib import Path
 class ExperimentConfig:
 
 
-    mimic_root = "/content/drive/MyDrive/2026_prediction_powered_transfer/Datasets/mimiciv/3.1"
+    mimic_root = "/content/drive/MyDrive/2026_frontier_learning/Datasets/mimiciv/3.1"
 
 
     #toy n:
@@ -87,8 +87,8 @@ class ExperimentConfig:
 
 
 
-    ppt_lr_base: float = 1e-3
-    ppt_lr_scalars: float = 1e-2
+    frontier_learning_lr_base: float = 1e-3
+    frontier_learning_lr_scalars: float = 1e-2
     use_muon: bool = False
 
 
@@ -128,12 +128,12 @@ class RealDataConfighmp2toibd200:
     epochs: int = 200
     freeze_m_layers: int = 0
 
-    # ppt
-    ppt_init_alpha: float = 0.0
-    ppt_init_beta: float = 1.0
-    ppt_init_gamma: float = 0.0
-    ppt_lr_base: float = 1e-3
-    ppt_lr_scalars: float = 1e-2
+    # Frontier Learning
+    frontier_learning_init_alpha: float = 0.0
+    frontier_learning_init_beta: float = 1.0
+    frontier_learning_init_gamma: float = 0.0
+    frontier_learning_lr_base: float = 1e-3
+    frontier_learning_lr_scalars: float = 1e-2
 
     # lora
     lora_r: int = 4
@@ -151,6 +151,8 @@ class RealDataConfighmp2toibd200:
     loss_hist_dir: str = "loss_hist_real"
     result_dir: str = "real_result"
 
-    ppt_init_method: str = "logistic"
-    ppt_init_use_abs: bool = False
-    #ppt_init_beta_vec: list[float] = field(default_factory=lambda: [1/3, 1/3, 1/3])
+    frontier_learning_init_method: str = "logistic"
+    frontier_learning_init_use_abs: bool = False
+    # frontier_learning_init_beta_vec: list[float] = field(
+    #     default_factory=lambda: [1 / 3, 1 / 3, 1 / 3]
+    # )

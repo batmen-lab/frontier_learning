@@ -17,21 +17,21 @@ METHODS = [
     "source_zeroshot",
     "target_direct",
     "target_finetune",
-    "neuron_ensemble",
+    "frontier_learning",
 ]
 
 METHOD_LABELS = {
     "source_zeroshot": "Zeroshot",
     "target_direct": "Direct",
     "target_finetune": "Finetune",
-    "neuron_ensemble": "Neuron Ensemble",
+    "frontier_learning": "Frontier Learning",
 }
 
 METHOD_COLORS = {
     "source_zeroshot": "#7FA9C9",
     "target_direct": "#5F8FB5",
     "target_finetune": "#3F6F97",
-    "neuron_ensemble": "#D4B13D",
+    "frontier_learning": "#D4B13D",
 }
 
 METRICS = [
@@ -297,7 +297,7 @@ def collect_rows(
         for shared_n in shared_ns:
             result_path = (
                 rep_dir
-                / f"mlp_neuronensemble_results_shared{shared_n}.json"
+                / f"mlp_frontier_learning_results_shared{shared_n}.json"
             )
 
             if not result_path.exists():
@@ -446,14 +446,14 @@ def plot_mse_bar(
         "source_zeroshot": "Zeroshot",
         "target_direct": "Train from Scratch",
         "target_finetune": "Finetuning",
-        "neuron_ensemble": "Frontier Learning",
+        "frontier_learning": "Frontier Learning",
     }
 
     method_colors = {
         "source_zeroshot": "#7FA9C9",
         "target_direct": "#5F8FB5",
         "target_finetune": "#3F6F97",
-        "neuron_ensemble": "#D4B13D",
+        "frontier_learning": "#D4B13D",
     }
 
     shared_ns = get_shared_ns(summary_df)

@@ -26,7 +26,7 @@ from sklearn.metrics import (
 
 from transformers import AutoTokenizer, AutoModel
 
-from util_models_neuronensemble import ClinicalBERTChunkTransformer
+from util_models_frontier_learning import ClinicalBERTChunkTransformer
 
 
 DOMAIN_CHOICES = ["MICU", "CVICU", "SICU", "CCU", "TSICU"]

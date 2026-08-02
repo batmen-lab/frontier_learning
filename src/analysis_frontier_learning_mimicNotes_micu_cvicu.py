@@ -25,7 +25,7 @@ from sklearn.metrics import (
     average_precision_score,
 )
 
-from util_models_neuronensemble import ClinicalBERTChunkTransformer
+from util_models_frontier_learning import ClinicalBERTChunkTransformer
 
 
 DOMAINS = ["MICU", "CVICU", "SICU", "CCU", "TSICU"]
@@ -921,7 +921,7 @@ def search_logistic_and_evaluate(
         "test": test_metrics,
     }
 
-    with open(out_dir / "neuronensemble_results.json", "w") as f:
+    with open(out_dir / "frontier_learning_results.json", "w") as f:
         json.dump(final_results, f, indent=2)
 
     print("\n===== Logistic search summary =====")
@@ -1106,7 +1106,7 @@ def parse_args():
     parser.add_argument(
         "--out_dir",
         type=str,
-        default="results_mimiciv_neuronensemble_cvicU",
+        default="results_mimiciv_frontier_learning_cvicU",
     )
 
     parser.add_argument(
